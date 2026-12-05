@@ -10,7 +10,7 @@ from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
-from core.alerts import Alert, check_liquidation, check_spread_alerts
+from core.alerts import Alert, check_better_pair, check_liquidation, check_spread_alerts
 from core.pnl import PnL, position_pnl
 from core.positions import OpenArgsError, Position, parse_open, reference_price
 from core.scanner import Opportunity, ScanParams, all_spreads, latest_rates, scan
@@ -157,7 +157,8 @@ class FundingBot:
 
     def position_alerts(self, p: Position, now: float) -> list[Alert]:
         return (check_spread_alerts(self.db, p, self.params, now)
-                + check_liquidation(self.db, p, self.params, now))
+                + check_liquidation(self.db, p, self.params, now)
+                + check_better_pair(self.db, p, self.params, now))
 
     async def notify(self, text: str):
         await self.bot.send_message(self.chat_id, text)

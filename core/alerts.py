@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import dataclasses
+
 from core.positions import Position, reference_price
-from core.scanner import ScanParams
+from core.scanner import ScanParams, latest_rates, scan
 from storage.db import Database
 
 
@@ -80,3 +82,28 @@ def check_liquidation(db: Database, p: Position, params: ScanParams, now: float)
                              f"ликвидация примерно при {dist:.0%} (плечо {p.leverage:g}x). "
                              f"Добавь маржу на {ex} или закрой связку: /close {p.id}"))
     return out
+
+
+def check_better_pair(db: Database, p: Position, params: ScanParams, now: float) -> list[Alert]:
+    """Есть ли связка, выгоднее текущей даже с учётом издержек перекладки
+    (выход из текущей + вход в новую; вход ≈ половина полного цикла новой связки)."""
+    rates = latest_rates(db, now, params).get(p.symbol, {})
+    if p.long_ex not in rates or p.short_ex not in rates:
+        return []
+    cur_daily = p.notional * (rates[p.short_ex] - rates[p.long_ex]) / 365
+    sized = dataclasses.replace(params, notional_usd=p.notional)
+    best = None
+    for o in scan(db, sized, now):
+        if o.key == p.key:
+            continue
+        switch_cost = p.notional * (params.fee(p.long_ex) + params.fee(p.short_ex)) + p.notional * o.cost_pct / 2
+        gain = (o.daily_income - cur_daily) * params.hold_days
+        if gain >= params.switch_gain_ratio * switch_cost and (best is None or gain - switch_cost > best[1]):
+            best = (o, gain - switch_cost, switch_cost)
+    if not best:
+        return []
+    o, net, cost = best
+    return [Alert(p.id, "better_pair",
+                  f"💡 #{p.id} {p.symbol}: есть выгоднее — {o.symbol}, лонг {o.long_ex} / шорт {o.short_ex}, "
+                  f"{o.spread_apr:.0%} APR (текущая {cur_daily * 365 / p.notional:.0%}). "
+                  f"Перекладка ${cost:.2f}, выигрыш за {params.hold_days:g} дн ≈ ${net:+.2f} после издержек")]

@@ -37,6 +37,7 @@ def make_params(cfg: dict) -> ScanParams:
                       fees=sc["fees"], exit_threshold_apr=sc["exit_threshold_apr"],
                       exit_persist_hours=sc["exit_persist_hours"], flip_persist_hours=sc["flip_persist_hours"],
                       alert_cooldown_hours=sc["alert_cooldown_hours"],
+                      switch_gain_ratio=sc["switch_gain_ratio"],
                       maintenance_margin=sc["maintenance_margin"], liq_warn_fraction=sc["liq_warn_fraction"])
 
 

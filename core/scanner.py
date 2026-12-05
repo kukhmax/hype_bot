@@ -24,6 +24,7 @@ class ScanParams:
     exit_persist_hours: float = 3.0     # ...столько часов подряд -> алерт на выход
     flip_persist_hours: float = 1.0     # спред < 0 столько часов подряд -> алерт «связка теряет деньги»
     alert_cooldown_hours: float = 6.0
+    switch_gain_ratio: float = 2.0      # перекладка оправдана, если выигрыш за горизонт ≥ ratio × издержки
     maintenance_margin: float = 0.01    # консервативная оценка поддерживающей маржи
     liq_warn_fraction: float = 0.7      # алерт, когда цена прошла эту долю пути до ликвидации ноги
 
