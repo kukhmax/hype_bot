@@ -19,6 +19,11 @@ class ScanParams:
     max_data_age_sec: float = 600.0
     poll_interval_sec: float = 120.0
     fees: dict | None = None            # taker-комиссии по биржам, доля
+    # сопровождение связок (этап 3)
+    exit_threshold_apr: float = 0.10    # спред ниже этого значения...
+    exit_persist_hours: float = 3.0     # ...столько часов подряд -> алерт на выход
+    flip_persist_hours: float = 1.0     # спред < 0 столько часов подряд -> алерт «связка теряет деньги»
+    alert_cooldown_hours: float = 6.0
 
     def fee(self, ex: str) -> float:
         return (self.fees or {}).get(ex, 0.0005)

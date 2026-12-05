@@ -10,6 +10,7 @@ from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
+from core.alerts import Alert, check_spread_alerts
 from core.pnl import PnL, position_pnl
 from core.positions import OpenArgsError, Position, parse_open
 from core.scanner import Opportunity, ScanParams, all_spreads, latest_rates, scan
@@ -139,6 +140,23 @@ class FundingBot:
             self.db.mark_signal(o.key, now)
             sent += 1
         return sent
+
+    async def check_positions(self) -> int:
+        """Алерты по открытым связкам с антиспамом."""
+        now, sent = time.time(), 0
+        for row in self.db.open_positions():
+            p = Position.from_row(row)
+            for a in self.position_alerts(p, now):
+                last = self.db.last_signal(a.key)
+                if last and now - last < self.params.alert_cooldown_hours * 3600:
+                    continue
+                await self.bot.send_message(self.chat_id, a.text)
+                self.db.mark_signal(a.key, now)
+                sent += 1
+        return sent
+
+    def position_alerts(self, p: Position, now: float) -> list[Alert]:
+        return check_spread_alerts(self.db, p, self.params, now)
 
     async def notify(self, text: str):
         await self.bot.send_message(self.chat_id, text)

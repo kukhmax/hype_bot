@@ -34,7 +34,9 @@ def make_params(cfg: dict) -> ScanParams:
                       min_persist_hours=sc["min_persist_hours"], max_payback_days=sc["max_payback_days"],
                       hold_days=sc["hold_days"], notional_usd=sc["notional_usd"],
                       max_data_age_sec=sc["max_data_age_sec"], poll_interval_sec=cfg["poll_interval_sec"],
-                      fees=sc["fees"])
+                      fees=sc["fees"], exit_threshold_apr=sc["exit_threshold_apr"],
+                      exit_persist_hours=sc["exit_persist_hours"], flip_persist_hours=sc["flip_persist_hours"],
+                      alert_cooldown_hours=sc["alert_cooldown_hours"])
 
 
 async def collect_loop(cfg: dict, db: Database, tg):
@@ -47,6 +49,7 @@ async def collect_loop(cfg: dict, db: Database, tg):
                 await collect_once(exchanges, db, cfg["orderbook_depth"], cfg["orderbook_top_n_symbols"])
                 if tg:
                     await tg.send_signals()
+                    await tg.check_positions()
             except Exception:
                 log.exception("сбой цикла")
             await asyncio.sleep(cfg["poll_interval_sec"])
