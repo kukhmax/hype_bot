@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS orderbook_snapshots (
 CREATE INDEX IF NOT EXISTS ix_ob ON orderbook_snapshots(symbol, exchange, ts);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sent_signals (key TEXT PRIMARY KEY, ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS positions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL,
+    long_ex TEXT NOT NULL, short_ex TEXT NOT NULL, notional REAL NOT NULL, leverage REAL NOT NULL,
+    opened_at REAL NOT NULL, closed_at REAL,
+    entry_long_px REAL, entry_short_px REAL
+);
 """
 
 
@@ -96,6 +102,32 @@ class Database:
     def mark_signal(self, key: str, ts: float):
         with self._lock, self._conn:
             self._conn.execute("INSERT OR REPLACE INTO sent_signals VALUES (?,?)", (key, ts))
+
+    # ---- связки ----
+    POS_COLS = ("id, symbol, long_ex, short_ex, notional, leverage, opened_at, closed_at, "
+                "entry_long_px, entry_short_px")
+
+    def open_position(self, symbol, long_ex, short_ex, notional, leverage, opened_at,
+                      entry_long_px=None, entry_short_px=None) -> int:
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO positions (symbol,long_ex,short_ex,notional,leverage,opened_at,"
+                "entry_long_px,entry_short_px) VALUES (?,?,?,?,?,?,?,?)",
+                (symbol, long_ex, short_ex, notional, leverage, opened_at, entry_long_px, entry_short_px))
+            return cur.lastrowid
+
+    def close_position(self, pos_id: int, closed_at: float) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("UPDATE positions SET closed_at=? WHERE id=? AND closed_at IS NULL",
+                                     (closed_at, pos_id))
+            return cur.rowcount > 0
+
+    def get_position(self, pos_id: int):
+        rows = self.query(f"SELECT {self.POS_COLS} FROM positions WHERE id=?", (pos_id,))
+        return rows[0] if rows else None
+
+    def open_positions(self) -> list[tuple]:
+        return self.query(f"SELECT {self.POS_COLS} FROM positions WHERE closed_at IS NULL ORDER BY id")
 
     def close(self):
         self._conn.close()
