@@ -5,9 +5,12 @@ import dataclasses
 import time
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
+from core.pnl import PnL, position_pnl
 from core.positions import OpenArgsError, Position, parse_open
 from core.scanner import Opportunity, ScanParams, all_spreads, latest_rates, scan
 from storage.db import Database
@@ -30,17 +33,24 @@ def format_top(rows: list[tuple[str, str, str, float]]) -> str:
         f"{i}. {s}: {spr:.0%} — лонг {lo}, шорт {sh}" for i, (s, lo, sh, spr) in enumerate(rows, 1))
 
 
-def format_positions(ps: list[Position]) -> str:
-    if not ps:
+def format_pnl(x: PnL, closed: bool = False) -> str:
+    exit_label = "комиссии выхода" if closed else "комиссии выхода (оценка)"
+    return (f"фандинг ${x.funding:+.2f} − комиссии входа ${x.fees_entry:.2f} "
+            f"− {exit_label} ${x.fees_exit:.2f} = <b>${x.net:+.2f}</b>")
+
+
+def format_positions(items: list[tuple[Position, PnL]]) -> str:
+    if not items:
         return "Открытых связок нет. Зарегистрировать: /open"
-    return "<b>Открытые связки</b>\n" + "\n".join(
+    return "<b>Открытые связки</b> (фандинг — оценка по ставкам, без проскальзывания)\n" + "\n".join(
         f"#{p.id} {p.symbol}: лонг {p.long_ex} / шорт {p.short_ex}, ${p.notional:,.0f}, "
-        f"{p.leverage:g}x, {(time.time() - p.opened_at) / 3600:.1f} ч" for p in ps)
+        f"{p.leverage:g}x, {x.hours:.1f} ч\n    {format_pnl(x)}" for p, x in items)
 
 
 class FundingBot:
     def __init__(self, token: str, chat_id: int, db: Database, params: ScanParams, signal_cooldown_hours: float):
-        self.bot, self.dp = Bot(token), Dispatcher()
+        self.bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+        self.dp = Dispatcher()
         self.chat_id, self.db, self.base_params = chat_id, db, params
         self.cooldown = signal_cooldown_hours * 3600
         self._register()
@@ -91,15 +101,21 @@ class FundingBot:
 
         @self.dp.message(Command("positions"))
         async def positions(m: Message):
-            await m.answer(format_positions([Position.from_row(r) for r in self.db.open_positions()]))
+            now = time.time()
+            ps = [Position.from_row(r) for r in self.db.open_positions()]
+            await m.answer(format_positions([(p, position_pnl(self.db, p, self.params, now)) for p in ps]))
 
         @self.dp.message(Command("close"))
         async def close_(m: Message, command: CommandObject):
             arg = (command.args or "").strip().lstrip("#")
-            if not arg.isdigit() or not self.db.close_position(int(arg), time.time()):
+            now = time.time()
+            if not arg.isdigit() or not self.db.close_position(int(arg), now):
                 await m.answer("Использование: /close <id открытой связки>")
                 return
-            await m.answer(f"Связка #{arg} закрыта")
+            p = Position.from_row(self.db.get_position(int(arg)))
+            await m.answer(f"Связка #{p.id} ({p.symbol}) закрыта.\n"
+                           f"{format_pnl(position_pnl(self.db, p, self.params, now), closed=True)}",
+                           parse_mode="HTML")
 
         @self.dp.message(Command("threshold"))
         async def threshold(m: Message, command: CommandObject):
