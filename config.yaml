@@ -1,0 +1,22 @@
+# Настройки бота. Секреты — только в .env
+poll_interval_sec: 120        # опрос бирж (1–5 мин)
+orderbook_depth: 20           # уровней стакана на сторону
+orderbook_top_n_symbols: 30   # стакан снимаем только по топ-N общих монет с макс. |спредом|
+db_path: data/funding.db
+log_dir: logs
+entry_threshold_apr: 0.30     # для этапа 2
+
+exchanges:
+  # funding_interval_hours — интервал начисления; сверить с документацией перед запуском
+  hyperliquid:
+    enabled: true
+    base_url: https://api.hyperliquid.xyz
+    funding_interval_hours: 1
+  lighter:
+    enabled: true
+    base_url: https://mainnet.zklighter.elliot.ai
+    funding_interval_hours: 1
+  extended:
+    enabled: true
+    base_url: https://api.starknet.extended.exchange
+    funding_interval_hours: 1

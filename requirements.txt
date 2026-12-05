@@ -1,10 +1,6 @@
-hyperliquid-python-sdk
-eth-account
-python-dotenv
-aiogram
-google-generativeai
-pandas
-mplfinance
-aiosqlite
-matplotlib
-openai
+aiohttp>=3.9
+PyYAML>=6.0
+python-dotenv>=1.0
+# dev
+pytest>=8.0
+pytest-asyncio>=0.23
