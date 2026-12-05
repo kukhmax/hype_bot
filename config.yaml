@@ -4,7 +4,21 @@ orderbook_depth: 20           # уровней стакана на сторон�
 orderbook_top_n_symbols: 30   # стакан снимаем только по топ-N общих монет с макс. |спредом|
 db_path: data/funding.db
 log_dir: logs
-entry_threshold_apr: 0.30     # для этапа 2
+entry_threshold_apr: 0.30     # порог входа (меняется командой /threshold)
+
+# Этап 2: фильтры сигнала
+scanner:
+  min_persist_hours: 3        # спред должен держаться выше порога столько часов подряд
+  max_payback_days: 3         # окупаемость издержек не дольше
+  hold_days: 7                # горизонт расчёта чистой доходности
+  notional_usd: 1000          # номинал одной ноги ($500 маржи при 2x)
+  max_data_age_sec: 600
+  signal_cooldown_hours: 6    # антиспам: не чаще раза в X часов по связке
+  # taker-комиссии (доля). ПРОВЕРИТЬ по документации/своему тиру перед запуском
+  fees:
+    hyperliquid: 0.00045
+    lighter: 0.0
+    extended: 0.00025
 
 exchanges:
   # funding_interval_hours — интервал начисления; сверить с документацией перед запуском

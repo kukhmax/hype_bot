@@ -1,20 +1,23 @@
-"""Точка входа: периодический сбор фандинга (Этап 1)."""
+"""Точка входа: сбор фандинга + сканер + Telegram-бот."""
 import asyncio
 import contextlib
 import logging
 import logging.handlers
+import os
 from pathlib import Path
 
 import yaml
 from dotenv import load_dotenv
 
 from core.collector import collect_once
+from core.scanner import ScanParams
 from exchanges.extended import Extended
 from exchanges.hyperliquid import Hyperliquid
 from exchanges.lighter import Lighter
 from storage.db import Database
 
 EXCHANGES = {"hyperliquid": Hyperliquid, "lighter": Lighter, "extended": Extended}
+log = logging.getLogger("main")
 
 
 def setup_logging(log_dir: str):
@@ -25,8 +28,16 @@ def setup_logging(log_dir: str):
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
-async def run(cfg: dict):
-    db = Database(cfg["db_path"])
+def make_params(cfg: dict) -> ScanParams:
+    sc = cfg["scanner"]
+    return ScanParams(entry_threshold_apr=cfg["entry_threshold_apr"],
+                      min_persist_hours=sc["min_persist_hours"], max_payback_days=sc["max_payback_days"],
+                      hold_days=sc["hold_days"], notional_usd=sc["notional_usd"],
+                      max_data_age_sec=sc["max_data_age_sec"], poll_interval_sec=cfg["poll_interval_sec"],
+                      fees=sc["fees"])
+
+
+async def collect_loop(cfg: dict, db: Database, tg):
     async with contextlib.AsyncExitStack() as stack:
         exchanges = [await stack.enter_async_context(
                         EXCHANGES[n](c["base_url"], c["funding_interval_hours"]))
@@ -34,9 +45,24 @@ async def run(cfg: dict):
         while True:
             try:
                 await collect_once(exchanges, db, cfg["orderbook_depth"], cfg["orderbook_top_n_symbols"])
+                if tg:
+                    await tg.send_signals()
             except Exception:
-                logging.getLogger(__name__).exception("сбой цикла")
+                log.exception("сбой цикла")
             await asyncio.sleep(cfg["poll_interval_sec"])
+
+
+async def run(cfg: dict):
+    db = Database(cfg["db_path"])
+    token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+    tg = None
+    if token and chat:
+        from telegram.bot import FundingBot
+        tg = FundingBot(token, int(chat), db, make_params(cfg), cfg["scanner"]["signal_cooldown_hours"])
+    else:
+        log.warning("TELEGRAM_BOT_TOKEN/CHAT_ID не заданы — работает только сбор данных")
+    tasks = [collect_loop(cfg, db, tg)] + ([tg.poll()] if tg else [])
+    await asyncio.gather(*tasks)
 
 
 if __name__ == "__main__":

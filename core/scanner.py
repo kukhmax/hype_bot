@@ -1,0 +1,130 @@
+"""Сканер: ищет связки лонг/шорт с устойчивым спредом и положительной чистой доходностью."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from itertools import permutations
+
+from core.costs import round_trip_cost_pct, slippage_pct
+from storage.db import Database
+
+
+@dataclass(frozen=True)
+class ScanParams:
+    entry_threshold_apr: float = 0.30
+    min_persist_hours: float = 3.0
+    max_payback_days: float = 3.0
+    hold_days: float = 7.0              # горизонт, на котором считаем чистую доходность
+    notional_usd: float = 1000.0        # номинал одной ноги
+    max_data_age_sec: float = 600.0
+    poll_interval_sec: float = 120.0
+    fees: dict | None = None            # taker-комиссии по биржам, доля
+
+    def fee(self, ex: str) -> float:
+        return (self.fees or {}).get(ex, 0.0005)
+
+
+@dataclass(frozen=True)
+class Opportunity:
+    symbol: str
+    long_ex: str
+    short_ex: str
+    spread_apr: float
+    notional: float
+    cost_pct: float
+    daily_income: float
+    payback_days: float
+    net_hold: float
+    persisted_hours: float
+
+    @property
+    def key(self) -> str:
+        return f"{self.symbol}:{self.long_ex}:{self.short_ex}"
+
+
+def latest_rates(db: Database, now: float, p: ScanParams) -> dict[str, dict[str, float]]:
+    """{symbol: {exchange: apr}} по свежим снимкам."""
+    out: dict[str, dict[str, float]] = {}
+    for ex, sym, apr, _mark, _ts in db.latest_funding(now - p.max_data_age_sec):
+        out.setdefault(sym, {})[ex] = apr
+    return out
+
+
+def all_spreads(rates: dict[str, dict[str, float]]) -> list[tuple[str, str, str, float]]:
+    """Лучшая связка по каждой монете: (symbol, long_ex, short_ex, spread_apr), по убыванию спреда."""
+    res = []
+    for sym, by_ex in rates.items():
+        if len(by_ex) < 2:
+            continue
+        long_ex = min(by_ex, key=by_ex.get)     # лонг там, где фандинг ниже
+        short_ex = max(by_ex, key=by_ex.get)    # шорт там, где выше
+        res.append((sym, long_ex, short_ex, by_ex[short_ex] - by_ex[long_ex]))
+    return sorted(res, key=lambda x: x[3], reverse=True)
+
+
+def sustained_hours(db: Database, symbol: str, long_ex: str, short_ex: str,
+                    now: float, p: ScanParams) -> float | None:
+    """Сколько часов спред держится выше порога. None, если условие устойчивости не выполнено."""
+    need = p.min_persist_hours * 3600
+    tol = 2 * p.poll_interval_sec
+    hist = db.pair_history(symbol, long_ex, short_ex, now - need - tol)
+    if not hist:
+        return None
+    # идём от свежих к старым, пока спред выше порога
+    run_start = None
+    for ts, spread in reversed(hist):
+        if spread < p.entry_threshold_apr:
+            break
+        run_start = ts
+    if run_start is None:
+        return None
+    held = now - run_start
+    # истории должно хватать на всё окно (иначе данных ещё мало)
+    if need > 0 and (hist[0][0] > now - need + tol or held < need - tol):
+        return None
+    return held / 3600
+
+
+def evaluate(db: Database, symbol: str, long_ex: str, short_ex: str, spread_apr: float,
+             now: float, p: ScanParams) -> Opportunity | None:
+    if spread_apr < p.entry_threshold_apr:
+        return None
+    hours = sustained_hours(db, symbol, long_ex, short_ex, now, p)
+    if hours is None:
+        return None
+    since = now - p.max_data_age_sec
+    bl, bs = db.latest_orderbook(symbol, long_ex, since), db.latest_orderbook(symbol, short_ex, since)
+    if not bl or not bs:
+        return None
+    n = p.notional_usd
+    # лонг: вход buy / выход sell; шорт: вход sell / выход buy
+    legs = []
+    for (bids, asks), entry, exit_ in ((bl, "buy", "sell"), (bs, "sell", "buy")):
+        a, b = slippage_pct(bids, asks, entry, n), slippage_pct(bids, asks, exit_, n)
+        if a is None or b is None:      # недостаточная глубина
+            return None
+        legs.append(a + b)
+    cost_pct = round_trip_cost_pct(p.fee(long_ex), p.fee(short_ex), legs[0], legs[1])
+    daily = n * spread_apr / 365
+    cost = n * cost_pct
+    if daily <= 0:
+        return None
+    payback = cost / daily
+    net = daily * p.hold_days - cost
+    if net <= 0 or payback > p.max_payback_days:
+        return None
+    return Opportunity(symbol, long_ex, short_ex, spread_apr, n, cost_pct, daily, payback, net, hours)
+
+
+def scan(db: Database, p: ScanParams, now: float | None = None) -> list[Opportunity]:
+    now = now or time.time()
+    rates = latest_rates(db, now, p)
+    # перебираем все пары бирж, а не только лучшую, — вторая пара может пройти фильтры
+    found = []
+    for sym, by_ex in rates.items():
+        for long_ex, short_ex in permutations(by_ex, 2):
+            spread = by_ex[short_ex] - by_ex[long_ex]
+            op = evaluate(db, sym, long_ex, short_ex, spread, now, p)
+            if op:
+                found.append(op)
+    return sorted(found, key=lambda o: o.net_hold, reverse=True)

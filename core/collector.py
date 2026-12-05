@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
+import time
 from collections import defaultdict
 
 from exchanges.base import BaseExchange, FundingRate
@@ -32,6 +34,8 @@ async def collect_once(exchanges: list[BaseExchange], db: Database,
             log.error("%s: ошибка фандинга: %r", ex.name, res)
         else:
             rates.extend(res)
+    cycle_ts = time.time()   # единая метка цикла: нужна для истории спреда между биржами
+    rates = [dataclasses.replace(r, ts=cycle_ts) for r in rates]
     await db.save_funding(rates)
 
     common = common_symbols(rates)

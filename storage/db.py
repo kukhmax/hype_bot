@@ -1,9 +1,10 @@
-"""SQLite-хранилище: funding_snapshots, orderbook_snapshots."""
+"""SQLite-хранилище: funding_snapshots, orderbook_snapshots, settings, sent_signals."""
 from __future__ import annotations
 
 import asyncio
 import json
 import sqlite3
+import threading
 from pathlib import Path
 
 from exchanges.base import FundingRate, OrderBook
@@ -19,6 +20,8 @@ CREATE TABLE IF NOT EXISTS orderbook_snapshots (
     bids TEXT NOT NULL, asks TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_ob ON orderbook_snapshots(symbol, exchange, ts);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sent_signals (key TEXT PRIMARY KEY, ts REAL NOT NULL);
 """
 
 
@@ -28,8 +31,9 @@ class Database:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.executescript(SCHEMA)
-        self._lock = asyncio.Lock()
+        self._lock = threading.RLock()   # соединение общее для потоков to_thread и event loop
 
+    # ---- запись ----
     async def save_funding(self, rows: list[FundingRate]):
         data = [(r.ts, r.exchange, r.symbol, r.rate, r.interval_hours, r.apr, r.mark_price) for r in rows]
         await self._exec("INSERT INTO funding_snapshots VALUES (?,?,?,?,?,?,?)", data)
@@ -41,14 +45,57 @@ class Database:
     async def _exec(self, sql: str, data: list):
         if not data:
             return
-        async with self._lock:
-            def run():
-                with self._conn:
-                    self._conn.executemany(sql, data)
-            await asyncio.to_thread(run)
 
+        def run():
+            with self._lock, self._conn:
+                self._conn.executemany(sql, data)
+        await asyncio.to_thread(run)
+
+    # ---- чтение ----
     def query(self, sql: str, args=()):
-        return self._conn.execute(sql, args).fetchall()
+        with self._lock:
+            return self._conn.execute(sql, args).fetchall()
+
+    def latest_funding(self, since: float) -> list[tuple]:
+        """Последний снимок по каждой (биржа, монета) не старше since: (exchange, symbol, apr, mark, ts)."""
+        return self.query(
+            """SELECT f.exchange, f.symbol, f.apr, f.mark_price, f.ts FROM funding_snapshots f
+               JOIN (SELECT exchange, symbol, MAX(ts) m FROM funding_snapshots WHERE ts >= ?
+                     GROUP BY exchange, symbol) l
+               ON f.exchange = l.exchange AND f.symbol = l.symbol AND f.ts = l.m""", (since,))
+
+    def pair_history(self, symbol: str, long_ex: str, short_ex: str, since: float) -> list[tuple[float, float]]:
+        """[(ts, spread_apr)] для связки; спред = apr(short) - apr(long)."""
+        return self.query(
+            """SELECT s.ts, s.apr - l.apr FROM funding_snapshots s
+               JOIN funding_snapshots l ON s.ts = l.ts AND s.symbol = l.symbol
+               WHERE s.symbol = ? AND s.exchange = ? AND l.exchange = ? AND s.ts >= ?
+               ORDER BY s.ts""", (symbol, short_ex, long_ex, since))
+
+    def latest_orderbook(self, symbol: str, exchange: str, since: float):
+        rows = self.query("SELECT bids, asks FROM orderbook_snapshots WHERE symbol=? AND exchange=? "
+                          "AND ts >= ? ORDER BY ts DESC LIMIT 1", (symbol, exchange, since))
+        return (json.loads(rows[0][0]), json.loads(rows[0][1])) if rows else None
+
+    def last_collect_ts(self) -> float | None:
+        return self.query("SELECT MAX(ts) FROM funding_snapshots")[0][0]
+
+    # ---- настройки и антиспам ----
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        rows = self.query("SELECT value FROM settings WHERE key=?", (key,))
+        return rows[0][0] if rows else default
+
+    def set_setting(self, key: str, value: str):
+        with self._lock, self._conn:
+            self._conn.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, value))
+
+    def last_signal(self, key: str) -> float | None:
+        rows = self.query("SELECT ts FROM sent_signals WHERE key=?", (key,))
+        return rows[0][0] if rows else None
+
+    def mark_signal(self, key: str, ts: float):
+        with self._lock, self._conn:
+            self._conn.execute("INSERT OR REPLACE INTO sent_signals VALUES (?,?)", (key, ts))
 
     def close(self):
         self._conn.close()
