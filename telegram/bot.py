@@ -10,9 +10,9 @@ from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
-from core.alerts import Alert, check_spread_alerts
+from core.alerts import Alert, check_liquidation, check_spread_alerts
 from core.pnl import PnL, position_pnl
-from core.positions import OpenArgsError, Position, parse_open
+from core.positions import OpenArgsError, Position, parse_open, reference_price
 from core.scanner import Opportunity, ScanParams, all_spreads, latest_rates, scan
 from storage.db import Database
 
@@ -96,7 +96,7 @@ class FundingBot:
             marks = {(ex, s): mk for ex, s, _a, mk, _t in
                      self.db.latest_funding(time.time() - self.params.max_data_age_sec)}
             pid = self.db.open_position(sym, lo, sh, notional, lev, time.time(),
-                                        marks.get((lo, sym)), marks.get((sh, sym)))
+                                        reference_price(marks, lo, sym), reference_price(marks, sh, sym))
             await m.answer(f"Связка #{pid} зарегистрирована: {sym}, лонг {lo}, шорт {sh}, "
                            f"${notional:,.0f} на ногу, плечо {lev:g}x")
 
@@ -156,7 +156,8 @@ class FundingBot:
         return sent
 
     def position_alerts(self, p: Position, now: float) -> list[Alert]:
-        return check_spread_alerts(self.db, p, self.params, now)
+        return (check_spread_alerts(self.db, p, self.params, now)
+                + check_liquidation(self.db, p, self.params, now))
 
     async def notify(self, text: str):
         await self.bot.send_message(self.chat_id, text)

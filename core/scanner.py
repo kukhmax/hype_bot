@@ -24,6 +24,8 @@ class ScanParams:
     exit_persist_hours: float = 3.0     # ...столько часов подряд -> алерт на выход
     flip_persist_hours: float = 1.0     # спред < 0 столько часов подряд -> алерт «связка теряет деньги»
     alert_cooldown_hours: float = 6.0
+    maintenance_margin: float = 0.01    # консервативная оценка поддерживающей маржи
+    liq_warn_fraction: float = 0.7      # алерт, когда цена прошла эту долю пути до ликвидации ноги
 
     def fee(self, ex: str) -> float:
         return (self.fees or {}).get(ex, 0.0005)

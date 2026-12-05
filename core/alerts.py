@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from core.positions import Position
+from core.positions import Position, reference_price
 from core.scanner import ScanParams
 from storage.db import Database
 
@@ -53,4 +53,30 @@ def check_spread_alerts(db: Database, p: Position, params: ScanParams, now: floa
         out.append(Alert(p.id, "low_spread",
                          f"📉 #{p.id} {p.symbol}: спред {hist[-1][1]:.0%} APR ниже порога выхода "
                          f"{params.exit_threshold_apr:.0%} уже {low:.1f} ч. Пора выходить: /close {p.id}"))
+    return out
+
+
+def liquidation_distance(leverage: float, maintenance_margin: float) -> float:
+    """Движение цены против ноги (доля от входа), при котором её ликвидируют (изолированная маржа, оценка)."""
+    return max(1 / leverage - maintenance_margin, 0.0)
+
+
+def check_liquidation(db: Database, p: Position, params: ScanParams, now: float) -> list[Alert]:
+    """Одна нога выигрывает, другая проигрывает при движении цены. Алерт, если проигрывающая нога
+    прошла liq_warn_fraction пути до ликвидации — пора переносить маржу или закрывать связку."""
+    marks = {(ex, sym): mk for ex, sym, _a, mk, _t in db.latest_funding(now - params.max_data_age_sec)}
+    dist = liquidation_distance(p.leverage, params.maintenance_margin)
+    if dist <= 0:
+        return []
+    out = []
+    for leg, ex, entry, sign in (("лонг", p.long_ex, p.entry_long_px, 1), ("шорт", p.short_ex, p.entry_short_px, -1)):
+        cur = reference_price(marks, ex, p.symbol)
+        if not entry or not cur:
+            continue
+        adverse = sign * (entry - cur) / entry      # лонг проигрывает при падении, шорт — при росте
+        if adverse >= params.liq_warn_fraction * dist:
+            out.append(Alert(p.id, f"liquidation_{leg}",
+                             f"🚨 #{p.id} {p.symbol}: {leg} на {ex} против {adverse:.1%} от входа, "
+                             f"ликвидация примерно при {dist:.0%} (плечо {p.leverage:g}x). "
+                             f"Добавь маржу на {ex} или закрой связку: /close {p.id}"))
     return out

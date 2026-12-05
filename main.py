@@ -36,7 +36,8 @@ def make_params(cfg: dict) -> ScanParams:
                       max_data_age_sec=sc["max_data_age_sec"], poll_interval_sec=cfg["poll_interval_sec"],
                       fees=sc["fees"], exit_threshold_apr=sc["exit_threshold_apr"],
                       exit_persist_hours=sc["exit_persist_hours"], flip_persist_hours=sc["flip_persist_hours"],
-                      alert_cooldown_hours=sc["alert_cooldown_hours"])
+                      alert_cooldown_hours=sc["alert_cooldown_hours"],
+                      maintenance_margin=sc["maintenance_margin"], liq_warn_fraction=sc["liq_warn_fraction"])
 
 
 async def collect_loop(cfg: dict, db: Database, tg):

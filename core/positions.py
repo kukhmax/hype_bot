@@ -61,3 +61,12 @@ def parse_open(args: str | None, known_exchanges: set[str], max_leverage: float 
     if not 1 <= leverage <= max_leverage:
         raise OpenArgsError(f"Плечо должно быть от 1 до {max_leverage:g}")
     return sym, long_ex, short_ex, notional, leverage
+
+
+def reference_price(marks: dict[tuple[str, str], float | None], ex: str, symbol: str) -> float | None:
+    """Mark price биржи; если биржа его не отдаёт (Lighter) — среднее по остальным биржам."""
+    own = marks.get((ex, symbol))
+    if own:
+        return own
+    others = [v for (e, s), v in marks.items() if s == symbol and v]
+    return sum(others) / len(others) if others else None
