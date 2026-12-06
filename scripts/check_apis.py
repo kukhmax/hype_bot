@@ -12,12 +12,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from main import EXCHANGES  # noqa: E402
 
 
+RATES: dict[str, dict[str, float]] = {}   # биржа -> {монета: APR}
+
+
 async def check(name: str, cfg: dict) -> bool:
     print(f"\n=== {name} ===")
     try:
         async with EXCHANGES[name](cfg["base_url"], cfg["funding_interval_hours"]) as ex:
             rates = await ex.fetch_funding()
             print(f"фандинг: {len(rates)} монет")
+            RATES[name] = {r.symbol: r.apr for r in rates}
             if not rates:
                 print("  ПУСТО — формат ответа не распознан")
                 return False
@@ -63,6 +67,11 @@ async def main():
     cfg = yaml.safe_load(open(Path(__file__).resolve().parent.parent / "config.yaml"))
     ok = [await check(n, c) for n, c in cfg["exchanges"].items() if c.get("enabled", True)]
     await cross_check(cfg)
+    print("\n=== APR по крупным монетам после нормализации (у BTC/ETH/SOL должны быть одного порядка) ===")
+    names = list(RATES)
+    print("  монета " + "".join(f"{n:>14}" for n in names))
+    for sym in ("BTC", "ETH", "SOL"):
+        print(f"  {sym:6} " + "".join(f"{RATES[n].get(sym, float('nan')):>14.1%}" for n in names))
     print("\nИТОГ:", "всё работает" if all(ok) else "есть проблемы — пришли вывод")
     sys.exit(0 if all(ok) else 1)
 

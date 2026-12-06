@@ -39,7 +39,8 @@ exchanges:
   lighter:
     enabled: true
     base_url: https://mainnet.zklighter.elliot.ai
-    funding_interval_hours: 1
+    # публичный /funding-rates отдаёт ставки, приведённые к 8 часам (сверка с Hyperliquid: ровно ×8)
+    funding_interval_hours: 8
   extended:
     enabled: true
     base_url: https://api.starknet.extended.exchange
