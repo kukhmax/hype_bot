@@ -3,6 +3,9 @@ poll_interval_sec: 120        # опрос бирж (1–5 мин)
 orderbook_depth: 20           # уровней стакана на сторону
 orderbook_top_n_symbols: 30   # стакан снимаем только по топ-N общих монет с макс. |спредом|
 db_path: data/funding.db
+retention_days: 30            # хранить историю фандинга (не удаляется для открытых связок)
+orderbook_retention_days: 3   # стаканы тяжёлые, нужны только свежие
+purge_interval_hours: 6
 log_dir: logs
 entry_threshold_apr: 0.30     # порог входа (меняется командой /threshold)
 

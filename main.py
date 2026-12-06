@@ -4,6 +4,7 @@ import contextlib
 import logging
 import logging.handlers
 import os
+import time
 from pathlib import Path
 
 import yaml
@@ -41,6 +42,17 @@ def make_params(cfg: dict) -> ScanParams:
                       maintenance_margin=sc["maintenance_margin"], liq_warn_fraction=sc["liq_warn_fraction"])
 
 
+async def purge_loop(cfg: dict, db: Database):
+    while True:
+        try:
+            res = await asyncio.to_thread(db.purge, time.time(), cfg["retention_days"],
+                                          cfg["orderbook_retention_days"])
+            log.info("очистка БД: удалено %s", res)
+        except Exception:
+            log.exception("сбой очистки БД")
+        await asyncio.sleep(cfg["purge_interval_hours"] * 3600)
+
+
 async def collect_loop(cfg: dict, db: Database, tg):
     async with contextlib.AsyncExitStack() as stack:
         exchanges = [await stack.enter_async_context(
@@ -66,7 +78,7 @@ async def run(cfg: dict):
         tg = FundingBot(token, int(chat), db, make_params(cfg), cfg["scanner"]["signal_cooldown_hours"])
     else:
         log.warning("TELEGRAM_BOT_TOKEN/CHAT_ID не заданы — работает только сбор данных")
-    tasks = [collect_loop(cfg, db, tg)] + ([tg.poll()] if tg else [])
+    tasks = [collect_loop(cfg, db, tg), purge_loop(cfg, db)] + ([tg.poll()] if tg else [])
     await asyncio.gather(*tasks)
 
 

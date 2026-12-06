@@ -36,6 +36,8 @@ class Database:
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False)
+        # для новой БД: освобождённые страницы можно возвращать файловой системе (работает только до создания таблиц)
+        self._conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self._conn.executescript(SCHEMA)
         self._lock = threading.RLock()   # соединение общее для потоков to_thread и event loop
 
@@ -128,6 +130,21 @@ class Database:
 
     def open_positions(self) -> list[tuple]:
         return self.query(f"SELECT {self.POS_COLS} FROM positions WHERE closed_at IS NULL ORDER BY id")
+
+    def purge(self, now: float, funding_days: float, orderbook_days: float) -> dict[str, int]:
+        """Удаляет старые снимки. Фандинг не трогаем с момента открытия самой старой открытой связки —
+        он нужен для расчёта её PnL и алертов."""
+        f_cut = now - funding_days * 86400
+        oldest_open = self.query("SELECT MIN(opened_at) FROM positions WHERE closed_at IS NULL")[0][0]
+        if oldest_open is not None:
+            f_cut = min(f_cut, oldest_open)
+        o_cut = now - orderbook_days * 86400
+        with self._lock:
+            with self._conn:
+                f = self._conn.execute("DELETE FROM funding_snapshots WHERE ts < ?", (f_cut,)).rowcount
+                o = self._conn.execute("DELETE FROM orderbook_snapshots WHERE ts < ?", (o_cut,)).rowcount
+            self._conn.execute("PRAGMA incremental_vacuum")
+        return {"funding": f, "orderbooks": o}
 
     def close(self):
         self._conn.close()
