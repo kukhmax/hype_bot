@@ -35,9 +35,11 @@ async def collect_once(exchanges: list[BaseExchange], db: Database, depth: int =
                        top_n: int = 30, notional: float = 0.0, illiquid_ttl: float = 3600) -> dict:
     results = await asyncio.gather(*(e.fetch_funding() for e in exchanges), return_exceptions=True)
     rates: list[FundingRate] = []
+    failed: list[str] = []
     for ex, res in zip(exchanges, results):
         if isinstance(res, Exception):
             log.error("%s: ошибка фандинга: %r", ex.name, res)
+            failed.append(ex.name)
         else:
             rates.extend(res)
     cycle_ts = time.time()   # единая метка цикла: нужна для истории спреда между биржами
@@ -57,4 +59,4 @@ async def collect_once(exchanges: list[BaseExchange], db: Database, depth: int =
         thin = [(b.exchange, b.symbol) for b in books if not fillable(b, notional)]
         db.mark_illiquid(thin, cycle_ts)
     log.info("funding=%d общих монет=%d стаканов=%d", len(rates), len(common), len(books))
-    return {"funding": len(rates), "common": len(common), "books": len(books)}
+    return {"funding": len(rates), "common": len(common), "books": len(books), "failed": failed}

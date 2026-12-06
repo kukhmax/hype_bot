@@ -11,6 +11,7 @@ import yaml
 from dotenv import load_dotenv
 
 from core.collector import collect_once
+from core.health import HealthMonitor
 from core.scanner import ScanParams
 from exchanges.extended import Extended
 from exchanges.hyperliquid import Hyperliquid
@@ -59,20 +60,36 @@ async def purge_loop(cfg: dict, db: Database):
         await asyncio.sleep(cfg["purge_interval_hours"] * 3600)
 
 
+async def safe_notify(tg, text: str):
+    """Сбой Telegram не должен ронять сбор данных."""
+    if tg:
+        try:
+            await tg.notify(text)
+        except Exception:
+            log.exception("не удалось отправить уведомление в Telegram")
+
+
 async def collect_loop(cfg: dict, db: Database, tg):
+    monitor = HealthMonitor()
     async with contextlib.AsyncExitStack() as stack:
         exchanges = [await stack.enter_async_context(
                         EXCHANGES[n](c["base_url"], c["funding_interval_hours"]))
                      for n, c in cfg["exchanges"].items() if c.get("enabled", True)]
+        await safe_notify(tg, "🟢 Бот запущен: " + ", ".join(e.name for e in exchanges))
         while True:
             try:
-                await collect_once(exchanges, db, cfg["orderbook_depth"], cfg["orderbook_top_n_symbols"],
-                                   notional=cfg["scanner"]["notional_usd"])
+                res = await collect_once(exchanges, db, cfg["orderbook_depth"], cfg["orderbook_top_n_symbols"],
+                                         notional=cfg["scanner"]["notional_usd"])
+                for msg in monitor.update([e.name for e in exchanges], res["failed"]):
+                    await safe_notify(tg, msg)
                 if tg:
                     await tg.send_signals()
                     await tg.check_positions()
-            except Exception:
+            except Exception as err:
                 log.exception("сбой цикла")
+                msg = monitor.crash(time.time(), err)
+                if msg:
+                    await safe_notify(tg, msg)
             await asyncio.sleep(cfg["poll_interval_sec"])
 
 

@@ -66,7 +66,7 @@ async def test_collect(tmp_path):
     b = Fake("b", [FundingRate("b", "BTC", -0.0001, 1), FundingRate("b", "SOL", 0.0, 1)])
     db = Database(str(tmp_path / "t.db"))
     res = await collect_once([a, b], db)
-    assert res == {"funding": 4, "common": 1, "books": 2}
+    assert res == {"funding": 4, "common": 1, "books": 2, "failed": []}
     assert db.query("select count(*) from funding_snapshots")[0][0] == 4
     assert db.query("select count(*) from orderbook_snapshots")[0][0] == 2
     assert rank_by_spread(common_symbols(a._rates + b._rates)) == ["BTC"]
