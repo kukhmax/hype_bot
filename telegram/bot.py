@@ -34,7 +34,7 @@ def format_signal(o: Opportunity) -> str:
     return (f"🔔 <b>{e(o.symbol)}</b>: APR {o.spread_apr:.0%}\n"
             f"Лонг: <b>{o.long_ex}</b> · Шорт: <b>{o.short_ex}</b>\n"
             f"Держится: {o.persisted_hours:.1f} ч\n"
-            f"Объём: ${o.notional:,.0f} на ногу\n"
+            f"Объём: ${o.notional:,.0f} на ногу{' (ограничен глубиной стакана)' if o.depth_limited else ''}\n"
             f"Издержки (4 комиссии + проскальзывание): {o.cost_pct:.2%} = ${o.notional * o.cost_pct:.2f}\n"
             f"Доход: ${o.daily_income:.2f}/день · окупаемость {o.payback_days:.1f} дн\n"
             f"Чистыми за горизонт: ${o.net_hold:.2f}")

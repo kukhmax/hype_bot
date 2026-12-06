@@ -15,7 +15,8 @@ class ScanParams:
     min_persist_hours: float = 3.0
     max_payback_days: float = 3.0
     hold_days: float = 7.0              # горизонт, на котором считаем чистую доходность
-    notional_usd: float = 1000.0        # номинал одной ноги
+    notional_usd: float = 1000.0        # желаемый номинал одной ноги (потолок рекомендации)
+    min_notional_usd: float = 200.0     # меньше — связка не стоит комиссий и внимания
     max_data_age_sec: float = 600.0
     poll_interval_sec: float = 120.0
     fees: dict | None = None            # taker-комиссии по биржам, доля
@@ -44,6 +45,7 @@ class Opportunity:
     payback_days: float
     net_hold: float
     persisted_hours: float
+    depth_limited: bool = False         # объём урезан до глубины стакана
 
     @property
     def key(self) -> str:
@@ -95,6 +97,21 @@ def sustained_hours(db: Database, symbol: str, long_ex: str, short_ex: str,
     return held / 3600
 
 
+SIZE_STEPS = (1.0, 0.75, 0.5, 0.35, 0.25, 0.15, 0.1)
+
+
+def _leg_slippage(bl, bs, n: float) -> tuple[float, float] | None:
+    """Суммарное проскальзывание за вход+выход по лонг-ноге и шорт-ноге; None — глубины не хватает.
+    лонг: вход buy / выход sell; шорт: вход sell / выход buy."""
+    legs = []
+    for (bids, asks), entry, exit_ in ((bl, "buy", "sell"), (bs, "sell", "buy")):
+        a, b = slippage_pct(bids, asks, entry, n), slippage_pct(bids, asks, exit_, n)
+        if a is None or b is None:
+            return None
+        legs.append(a + b)
+    return legs[0], legs[1]
+
+
 def evaluate(db: Database, symbol: str, long_ex: str, short_ex: str, spread_apr: float,
              now: float, p: ScanParams) -> Opportunity | None:
     if spread_apr < p.entry_threshold_apr:
@@ -106,14 +123,16 @@ def evaluate(db: Database, symbol: str, long_ex: str, short_ex: str, spread_apr:
     bl, bs = db.latest_orderbook(symbol, long_ex, since), db.latest_orderbook(symbol, short_ex, since)
     if not bl or not bs:
         return None
-    n = p.notional_usd
-    # лонг: вход buy / выход sell; шорт: вход sell / выход buy
-    legs = []
-    for (bids, asks), entry, exit_ in ((bl, "buy", "sell"), (bs, "sell", "buy")):
-        a, b = slippage_pct(bids, asks, entry, n), slippage_pct(bids, asks, exit_, n)
-        if a is None or b is None:      # недостаточная глубина
+    # ищем наибольший объём ≤ желаемого, который вмещают стаканы обеих бирж
+    for frac in SIZE_STEPS:
+        n = p.notional_usd * frac
+        if n < p.min_notional_usd:
             return None
-        legs.append(a + b)
+        legs = _leg_slippage(bl, bs, n)
+        if legs is not None:
+            break
+    else:
+        return None
     cost_pct = round_trip_cost_pct(p.fee(long_ex), p.fee(short_ex), legs[0], legs[1])
     daily = n * spread_apr / 365
     cost = n * cost_pct
@@ -123,7 +142,8 @@ def evaluate(db: Database, symbol: str, long_ex: str, short_ex: str, spread_apr:
     net = daily * p.hold_days - cost
     if net <= 0 or payback > p.max_payback_days:
         return None
-    return Opportunity(symbol, long_ex, short_ex, spread_apr, n, cost_pct, daily, payback, net, hours)
+    return Opportunity(symbol, long_ex, short_ex, spread_apr, n, cost_pct, daily, payback, net, hours,
+                       depth_limited=frac < 1)
 
 
 def scan(db: Database, p: ScanParams, now: float | None = None) -> list[Opportunity]:

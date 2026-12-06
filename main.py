@@ -41,6 +41,7 @@ def make_params(cfg: dict) -> ScanParams:
     return ScanParams(entry_threshold_apr=cfg["entry_threshold_apr"],
                       min_persist_hours=sc["min_persist_hours"], max_payback_days=sc["max_payback_days"],
                       hold_days=sc["hold_days"], notional_usd=sc["notional_usd"],
+                      min_notional_usd=sc["min_notional_usd"],
                       max_data_age_sec=sc["max_data_age_sec"], poll_interval_sec=cfg["poll_interval_sec"],
                       fees=sc["fees"], exit_threshold_apr=sc["exit_threshold_apr"],
                       exit_persist_hours=sc["exit_persist_hours"], flip_persist_hours=sc["flip_persist_hours"],
@@ -79,7 +80,7 @@ async def collect_loop(cfg: dict, db: Database, tg):
         while True:
             try:
                 res = await collect_once(exchanges, db, cfg["orderbook_depth"], cfg["orderbook_top_n_symbols"],
-                                         notional=cfg["scanner"]["notional_usd"])
+                                         notional=cfg["scanner"]["min_notional_usd"])   # «тонкий» = не вмещает даже минимальный объём
                 for msg in monitor.update([e.name for e in exchanges], res["failed"]):
                     await safe_notify(tg, msg)
                 if tg:

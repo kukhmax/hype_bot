@@ -120,3 +120,25 @@ async def test_bot_cooldown_and_threshold():
         assert bot.params.entry_threshold_apr == 0.9
     finally:
         _t.time = orig
+
+
+async def test_volume_reduced_to_depth():
+    db = Database(":memory:")
+    await fill(db, 0.50, 0.05, book_depth=6)    # ~$600 на каждой стороне при цене ~100
+    ops = scan(db, P, NOW)
+    assert len(ops) == 1 and ops[0].notional == 500 and ops[0].depth_limited
+    assert "ограничен глубиной" in format_signal(ops[0])
+
+
+async def test_full_volume_not_flagged():
+    db = Database(":memory:")
+    await fill(db, 0.50, 0.05)
+    o = scan(db, P, NOW)[0]
+    assert o.notional == 1000 and not o.depth_limited
+    assert "ограничен" not in format_signal(o)
+
+
+async def test_below_min_notional_rejected():
+    db = Database(":memory:")
+    await fill(db, 0.50, 0.05, book_depth=1.5)  # ~$150 < min 200
+    assert scan(db, P, NOW) == []
