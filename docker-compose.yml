@@ -1,0 +1,16 @@
+# Отдельный проект: не трогает контейнеры plan_estimate_*; входящие порты не нужны
+name: funding_arb_bot
+services:
+  bot:
+    build: .
+    container_name: funding_arb_bot
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    mem_limit: 384m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
