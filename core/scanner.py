@@ -50,11 +50,13 @@ class Opportunity:
         return f"{self.symbol}:{self.long_ex}:{self.short_ex}"
 
 
-def latest_rates(db: Database, now: float, p: ScanParams) -> dict[str, dict[str, float]]:
-    """{symbol: {exchange: apr}} по свежим снимкам."""
+def latest_rates(db: Database, now: float, p: ScanParams,
+                 exclude: frozenset | set = frozenset()) -> dict[str, dict[str, float]]:
+    """{symbol: {exchange: apr}} по свежим снимкам; exclude — пары (биржа, монета), которые не учитываем."""
     out: dict[str, dict[str, float]] = {}
     for ex, sym, apr, _mark, _ts in db.latest_funding(now - p.max_data_age_sec):
-        out.setdefault(sym, {})[ex] = apr
+        if (ex, sym) not in exclude:
+            out.setdefault(sym, {})[ex] = apr
     return out
 
 

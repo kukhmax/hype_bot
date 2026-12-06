@@ -66,7 +66,8 @@ async def collect_loop(cfg: dict, db: Database, tg):
                      for n, c in cfg["exchanges"].items() if c.get("enabled", True)]
         while True:
             try:
-                await collect_once(exchanges, db, cfg["orderbook_depth"], cfg["orderbook_top_n_symbols"])
+                await collect_once(exchanges, db, cfg["orderbook_depth"], cfg["orderbook_top_n_symbols"],
+                                   notional=cfg["scanner"]["notional_usd"])
                 if tg:
                     await tg.send_signals()
                     await tg.check_positions()

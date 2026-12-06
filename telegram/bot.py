@@ -17,6 +17,8 @@ from core.positions import OpenArgsError, Position, parse_open, reference_price
 from core.scanner import Opportunity, ScanParams, all_spreads, latest_rates, scan
 from storage.db import Database
 
+ILLIQUID_TTL = 3600   # столько часов помним, что стакан рынка тонкий
+
 
 HELP = ("/status — состояние\n/top — топ-5 спредов\n/threshold 30 — порог входа, % APR\n"
         "/open BTC hyperliquid lighter 500 — зарегистрировать связку (лонг, шорт, $ на ногу)\n"
@@ -41,7 +43,7 @@ def format_signal(o: Opportunity) -> str:
 def format_top(rows: list[tuple[str, str, str, float]]) -> str:
     if not rows:
         return "Нет данных: нужны монеты минимум на двух биржах."
-    return "<b>Топ спредов сейчас</b> (без фильтров)\n" + "\n".join(
+    return "<b>Топ спредов сейчас</b> (без рынков с тонким стаканом; остальные фильтры не применяются)\n" + "\n".join(
         f"{i}. {e(s)}: {spr:.0%} — лонг {lo}, шорт {sh}" for i, (s, lo, sh, spr) in enumerate(rows, 1))
 
 
@@ -92,7 +94,9 @@ class FundingBot:
 
         @self.dp.message(Command("top"))
         async def top(m: Message):
-            rows = all_spreads(latest_rates(self.db, time.time(), self.params))[:5]
+            now = time.time()
+            bad = self.db.illiquid(now - ILLIQUID_TTL)
+            rows = all_spreads(latest_rates(self.db, now, self.params, exclude=bad))[:5]
             await m.answer(format_top(rows))
 
         @self.dp.message(Command("open"))

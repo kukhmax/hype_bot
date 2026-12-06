@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS orderbook_snapshots (
 CREATE INDEX IF NOT EXISTS ix_ob ON orderbook_snapshots(symbol, exchange, ts);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sent_signals (key TEXT PRIMARY KEY, ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS illiquid (
+    exchange TEXT NOT NULL, symbol TEXT NOT NULL, ts REAL NOT NULL, PRIMARY KEY (exchange, symbol)
+);
 CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL,
     long_ex TEXT NOT NULL, short_ex TEXT NOT NULL, notional REAL NOT NULL, leverage REAL NOT NULL,
@@ -104,6 +107,15 @@ class Database:
     def mark_signal(self, key: str, ts: float):
         with self._lock, self._conn:
             self._conn.execute("INSERT OR REPLACE INTO sent_signals VALUES (?,?)", (key, ts))
+
+    # ---- неликвидные рынки (стакан не вмещает рабочий объём) ----
+    def mark_illiquid(self, items: list[tuple[str, str]], ts: float):
+        with self._lock, self._conn:
+            self._conn.executemany("INSERT OR REPLACE INTO illiquid VALUES (?,?,?)",
+                                   [(ex, sym, ts) for ex, sym in items])
+
+    def illiquid(self, since: float) -> set[tuple[str, str]]:
+        return {(ex, sym) for ex, sym in self.query("SELECT exchange, symbol FROM illiquid WHERE ts >= ?", (since,))}
 
     # ---- связки ----
     POS_COLS = ("id, symbol, long_ex, short_ex, notional, leverage, opened_at, closed_at, "
