@@ -36,9 +36,33 @@ async def check(name: str, cfg: dict) -> bool:
         return False
 
 
+async def cross_check(cfg: dict):
+    """Сверка единиц/интервала: Lighter отдаёт ставки и других бирж. Сравниваем его цифры по Hyperliquid
+    с родным API Hyperliquid. Отношение ≈ 1 — единицы и интервал совпадают, иначе Lighter считает иначе."""
+    print("\n=== сверка единиц Lighter ↔ Hyperliquid ===")
+    try:
+        ex = cfg["exchanges"]
+        async with EXCHANGES["hyperliquid"](ex["hyperliquid"]["base_url"], 1) as hl, \
+                   EXCHANGES["lighter"](ex["lighter"]["base_url"], 1) as li:
+            native = {r.symbol: r.rate for r in await hl.fetch_funding()}
+            raw = await li._get("/api/v1/funding-rates")
+            via = {r["symbol"].upper(): float(r["rate"]) for r in raw.get("funding_rates", [])
+                   if r.get("exchange") == "hyperliquid"}
+        print("  монета   HL (родной)   Lighter про HL   отношение")
+        for sym in ("BTC", "ETH", "SOL", "HYPE"):
+            if sym in native and sym in via:
+                ratio = via[sym] / native[sym] if native[sym] else float("nan")
+                print(f"  {sym:6} {native[sym]:+.7f}   {via[sym]:+.7f}   {ratio:.2f}")
+        if not via:
+            print("  Lighter не отдаёт ставки Hyperliquid — сверить нечем")
+    except Exception as e:
+        print(f"  не удалось: {e!r}")
+
+
 async def main():
     cfg = yaml.safe_load(open(Path(__file__).resolve().parent.parent / "config.yaml"))
     ok = [await check(n, c) for n, c in cfg["exchanges"].items() if c.get("enabled", True)]
+    await cross_check(cfg)
     print("\nИТОГ:", "всё работает" if all(ok) else "есть проблемы — пришли вывод")
     sys.exit(0 if all(ok) else 1)
 
