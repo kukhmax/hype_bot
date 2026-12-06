@@ -22,11 +22,17 @@ log = logging.getLogger("main")
 
 
 def setup_logging(log_dir: str):
-    Path(log_dir).mkdir(parents=True, exist_ok=True)
-    handlers = [logging.StreamHandler(),
-                logging.handlers.RotatingFileHandler(f"{log_dir}/bot.log", maxBytes=5_000_000, backupCount=5)]
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    warn = None
+    try:
+        Path(log_dir).mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.handlers.RotatingFileHandler(f"{log_dir}/bot.log", maxBytes=5_000_000, backupCount=5))
+    except OSError as e:   # напр. нет прав на смонтированную папку: пишем только в stdout (docker logs)
+        warn = f"файловый лог отключён ({e}); логи только в stdout"
     logging.basicConfig(level=logging.INFO, handlers=handlers,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if warn:
+        logging.getLogger("main").warning(warn)
 
 
 def make_params(cfg: dict) -> ScanParams:
