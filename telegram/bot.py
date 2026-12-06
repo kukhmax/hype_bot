@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import html
 import time
 
 from aiogram import Bot, Dispatcher, F
@@ -17,8 +18,18 @@ from core.scanner import Opportunity, ScanParams, all_spreads, latest_rates, sca
 from storage.db import Database
 
 
+HELP = ("/status — состояние\n/top — топ-5 спредов\n/threshold 30 — порог входа, % APR\n"
+        "/open BTC hyperliquid lighter 500 — зарегистрировать связку (лонг, шорт, $ на ногу)\n"
+        "/positions — открытые связки\n/close 1 — закрыть связку №1")
+
+
+def e(x) -> str:
+    """Экранирование данных извне (тикеры бирж, ввод пользователя) для HTML-режима Telegram."""
+    return html.escape(str(x))
+
+
 def format_signal(o: Opportunity) -> str:
-    return (f"🔔 <b>{o.symbol}</b>: APR {o.spread_apr:.0%}\n"
+    return (f"🔔 <b>{e(o.symbol)}</b>: APR {o.spread_apr:.0%}\n"
             f"Лонг: <b>{o.long_ex}</b> · Шорт: <b>{o.short_ex}</b>\n"
             f"Держится: {o.persisted_hours:.1f} ч\n"
             f"Объём: ${o.notional:,.0f} на ногу\n"
@@ -31,7 +42,7 @@ def format_top(rows: list[tuple[str, str, str, float]]) -> str:
     if not rows:
         return "Нет данных: нужны монеты минимум на двух биржах."
     return "<b>Топ спредов сейчас</b> (без фильтров)\n" + "\n".join(
-        f"{i}. {s}: {spr:.0%} — лонг {lo}, шорт {sh}" for i, (s, lo, sh, spr) in enumerate(rows, 1))
+        f"{i}. {e(s)}: {spr:.0%} — лонг {lo}, шорт {sh}" for i, (s, lo, sh, spr) in enumerate(rows, 1))
 
 
 def format_pnl(x: PnL, closed: bool = False) -> str:
@@ -44,7 +55,7 @@ def format_positions(items: list[tuple[Position, PnL]]) -> str:
     if not items:
         return "Открытых связок нет. Зарегистрировать: /open"
     return "<b>Открытые связки</b> (фандинг — оценка по ставкам, без проскальзывания)\n" + "\n".join(
-        f"#{p.id} {p.symbol}: лонг {p.long_ex} / шорт {p.short_ex}, ${p.notional:,.0f}, "
+        f"#{p.id} {e(p.symbol)}: лонг {p.long_ex} / шорт {p.short_ex}, ${p.notional:,.0f}, "
         f"{p.leverage:g}x, {x.hours:.1f} ч\n    {format_pnl(x)}" for p, x in items)
 
 
@@ -69,9 +80,7 @@ class FundingBot:
 
         @self.dp.message(Command("start", "help"))
         async def start(m: Message):
-            await m.answer("/status — состояние\n/top — топ-5 спредов\n/threshold 30 — порог входа, % APR\n"
-                           "/open BTC hyperliquid lighter 500 — зарегистрировать связку (лонг, шорт, $ на ногу)\n"
-                           "/positions — открытые связки\n/close <id> — закрыть связку")
+            await m.answer(HELP)
 
         @self.dp.message(Command("status"))
         async def status(m: Message):
@@ -90,14 +99,14 @@ class FundingBot:
         async def open_(m: Message, command: CommandObject):
             try:
                 sym, lo, sh, notional, lev = parse_open(command.args, set(self.params.fees or {}))
-            except OpenArgsError as e:
-                await m.answer(str(e))
+            except OpenArgsError as err:
+                await m.answer(html.escape(str(err)))
                 return
             marks = {(ex, s): mk for ex, s, _a, mk, _t in
                      self.db.latest_funding(time.time() - self.params.max_data_age_sec)}
             pid = self.db.open_position(sym, lo, sh, notional, lev, time.time(),
                                         reference_price(marks, lo, sym), reference_price(marks, sh, sym))
-            await m.answer(f"Связка #{pid} зарегистрирована: {sym}, лонг {lo}, шорт {sh}, "
+            await m.answer(f"Связка #{pid} зарегистрирована: {e(sym)}, лонг {lo}, шорт {sh}, "
                            f"${notional:,.0f} на ногу, плечо {lev:g}x")
 
         @self.dp.message(Command("positions"))
@@ -111,10 +120,10 @@ class FundingBot:
             arg = (command.args or "").strip().lstrip("#")
             now = time.time()
             if not arg.isdigit() or not self.db.close_position(int(arg), now):
-                await m.answer("Использование: /close <id открытой связки>")
+                await m.answer("Использование: /close 1 (номер связки из /positions)")
                 return
             p = Position.from_row(self.db.get_position(int(arg)))
-            await m.answer(f"Связка #{p.id} ({p.symbol}) закрыта.\n"
+            await m.answer(f"Связка #{p.id} ({e(p.symbol)}) закрыта.\n"
                            f"{format_pnl(position_pnl(self.db, p, self.params, now), closed=True)}",
                            parse_mode="HTML")
 

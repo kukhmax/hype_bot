@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import dataclasses
+from html import escape as _esc
 
 from core.positions import Position, reference_price
 from core.scanner import ScanParams, latest_rates, scan
@@ -48,12 +49,12 @@ def check_spread_alerts(db: Database, p: Position, params: ScanParams, now: floa
     flip = run_hours(hist, lambda s: s < 0, need_hours=params.flip_persist_hours, **common)
     if flip is not None:
         out.append(Alert(p.id, "flipped",
-                         f"⚠️ #{p.id} {p.symbol}: спред отрицательный уже {flip:.1f} ч "
+                         f"⚠️ #{p.id} {_esc(p.symbol)}: спред отрицательный уже {flip:.1f} ч "
                          f"({hist[-1][1]:.0%} APR) — связка теряет деньги. Закрой: /close {p.id}"))
     elif (low := run_hours(hist, lambda s: s < params.exit_threshold_apr,
                            need_hours=params.exit_persist_hours, **common)) is not None:
         out.append(Alert(p.id, "low_spread",
-                         f"📉 #{p.id} {p.symbol}: спред {hist[-1][1]:.0%} APR ниже порога выхода "
+                         f"📉 #{p.id} {_esc(p.symbol)}: спред {hist[-1][1]:.0%} APR ниже порога выхода "
                          f"{params.exit_threshold_apr:.0%} уже {low:.1f} ч. Пора выходить: /close {p.id}"))
     return out
 
@@ -78,7 +79,7 @@ def check_liquidation(db: Database, p: Position, params: ScanParams, now: float)
         adverse = sign * (entry - cur) / entry      # лонг проигрывает при падении, шорт — при росте
         if adverse >= params.liq_warn_fraction * dist:
             out.append(Alert(p.id, f"liquidation_{leg}",
-                             f"🚨 #{p.id} {p.symbol}: {leg} на {ex} против {adverse:.1%} от входа, "
+                             f"🚨 #{p.id} {_esc(p.symbol)}: {leg} на {ex} против {adverse:.1%} от входа, "
                              f"ликвидация примерно при {dist:.0%} (плечо {p.leverage:g}x). "
                              f"Добавь маржу на {ex} или закрой связку: /close {p.id}"))
     return out
@@ -104,6 +105,6 @@ def check_better_pair(db: Database, p: Position, params: ScanParams, now: float)
         return []
     o, net, cost = best
     return [Alert(p.id, "better_pair",
-                  f"💡 #{p.id} {p.symbol}: есть выгоднее — {o.symbol}, лонг {o.long_ex} / шорт {o.short_ex}, "
+                  f"💡 #{p.id} {_esc(p.symbol)}: есть выгоднее — {_esc(o.symbol)}, лонг {o.long_ex} / шорт {o.short_ex}, "
                   f"{o.spread_apr:.0%} APR (текущая {cur_daily * 365 / p.notional:.0%}). "
                   f"Перекладка ${cost:.2f}, выигрыш за {params.hold_days:g} дн ≈ ${net:+.2f} после издержек")]
