@@ -74,12 +74,16 @@ def all_spreads(rates: dict[str, dict[str, float]]) -> list[tuple[str, str, str,
     return sorted(res, key=lambda x: x[3], reverse=True)
 
 
+MAX_LOOKBACK_SEC = 24 * 3600
+
+
 def sustained_hours(db: Database, symbol: str, long_ex: str, short_ex: str,
                     now: float, p: ScanParams) -> float | None:
     """Сколько часов спред держится выше порога. None, если условие устойчивости не выполнено."""
     need = p.min_persist_hours * 3600
     tol = 2 * p.poll_interval_sec
-    hist = db.pair_history(symbol, long_ex, short_ex, now - need - tol)
+    # смотрим глубже требуемого окна (до 24 ч), чтобы показать реальную длительность, а не минимум
+    hist = db.pair_history(symbol, long_ex, short_ex, now - max(need + tol, MAX_LOOKBACK_SEC))
     if not hist:
         return None
     # идём от свежих к старым, пока спред выше порога

@@ -142,3 +142,10 @@ async def test_below_min_notional_rejected():
     db = Database(":memory:")
     await fill(db, 0.50, 0.05, book_depth=1.5)  # ~$150 < min 200
     assert scan(db, P, NOW) == []
+
+
+async def test_persisted_hours_shows_real_duration():
+    db = Database(":memory:")
+    await fill(db, 0.50, 0.05, hours=6)         # спред держится 6 ч, требуется 1 ч
+    o = scan(db, P, NOW)[0]
+    assert 5.9 <= o.persisted_hours <= 6.1
