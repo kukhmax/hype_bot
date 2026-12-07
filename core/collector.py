@@ -51,7 +51,11 @@ async def collect_once(exchanges: list[BaseExchange], db: Database, depth: int =
     common = common_symbols([r for r in rates if (r.exchange, r.symbol) not in bad])
     top = rank_by_spread(common)[:top_n]
     by_name = {e.name: e for e in exchanges}
-    tasks = [by_name[r.exchange].fetch_orderbook(s, depth) for s in top for r in common[s]]
+    wanted = {(r.exchange, s) for s in top for r in common[s]}
+    # стаканы открытых paper-позиций нужны каждый цикл — для оценки выхода, даже если монета вышла из топа
+    for row in db.paper_positions(closed=False):
+        wanted |= {(row[2], row[1]), (row[3], row[1])}
+    tasks = [by_name[ex].fetch_orderbook(sym, depth) for ex, sym in wanted if ex in by_name]
     books = [b for b in await asyncio.gather(*tasks, return_exceptions=True)
              if b is not None and not isinstance(b, Exception)]
     await db.save_orderbooks(books)

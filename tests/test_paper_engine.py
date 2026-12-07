@@ -1,0 +1,111 @@
+import pytest
+
+from core.collector import collect_once
+from core.paper import PaperPosition
+from core.paper_engine import PaperConfig, step
+from core.scanner import ScanParams
+from exchanges.base import BaseExchange, FundingRate, OrderBook
+from storage.db import Database
+
+H = 3600.0
+NOW = 10 * H
+P = ScanParams(min_persist_hours=1, poll_interval_sec=60, fees={"a": 0.0004, "b": 0.0004})
+CFG = PaperConfig(capital_usd=1000, max_positions=2, reopen_cooldown_hours=3, max_hold_days=14)
+
+
+async def feed(db, t0, t1, apr_long, apr_short, sym="X", px=100.0, step_=60):
+    """Фандинг за [t0,t1] (a — лонг-нога с apr_long, b — шорт-нога с apr_short) и стаканы на момент t1."""
+    t = t0
+    while t <= t1:
+        await db.save_funding([FundingRate("a", sym, apr_long / 8760, 1, px, ts=t),
+                               FundingRate("b", sym, apr_short / 8760, 1, px, ts=t)])
+        t += step_
+    for ex in "ab":
+        await db.save_orderbooks([OrderBook(ex, sym, [(px - 0.01, 5000)], [(px + 0.01, 5000)], ts=t1)])
+
+
+async def test_opens_on_signal_once():
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    ev = step(db, P, CFG, NOW)
+    assert [e.kind for e in ev] == ["open"] and ev[0].position.symbol == "X"
+    assert ev[0].position.notional == 1000 and ev[0].position.quantity == pytest.approx(10.0, rel=1e-3)
+    assert step(db, P, CFG, NOW + 60) == []                       # повторно ту же монету не открываем
+    assert len(db.paper_positions(closed=False)) == 1
+
+
+async def test_capital_and_max_positions():
+    db = Database(":memory:")
+    for sym in ("X", "Y", "Z"):
+        await feed(db, NOW - 2 * H, NOW, 0.05, 0.50, sym=sym)
+    cfg = PaperConfig(capital_usd=1500, max_positions=3)
+    ev = step(db, P, cfg, NOW)
+    notionals = sorted(e.position.notional for e in ev)
+    assert notionals == [500, 1000] and len(ev) == 2              # капитал $1500 ограничивает: 1000 + 500
+    cfg2 = PaperConfig(capital_usd=5000, max_positions=2)
+    db2 = Database(":memory:")
+    for sym in ("X", "Y", "Z"):
+        await feed(db2, NOW - 2 * H, NOW, 0.05, 0.50, sym=sym)
+    assert len(step(db2, P, cfg2, NOW)) == 2                       # лимит позиций
+
+
+async def test_closes_on_low_spread_with_scenarios_ordered():
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    step(db, P, CFG, NOW)
+    later = NOW + 5 * H
+    await feed(db, NOW + 60, later, 0.05, 0.08)                    # спред упал до 3% на 5 часов
+    ev = step(db, P, CFG, later)
+    assert [e.kind for e in ev] == ["close"] and ev[0].reason == "low_spread"
+    res = {r.scenario: r for r in ev[0].results}
+    assert set(res) == {"base", "stress", "worst"}
+    assert res["base"].net > res["stress"].net > res["worst"].net
+    assert res["base"].funding > 0 and res["base"].fees > 0
+    assert len(db.paper_results()) == 3
+    p = PaperPosition.from_row(db.paper_positions(closed=True)[0])
+    assert p.closed_at == later and p.close_reason == "low_spread"
+
+
+async def test_cooldown_after_close_blocks_reopen():
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    step(db, P, CFG, NOW)
+    later = NOW + 5 * H
+    await feed(db, NOW + 60, later, 0.05, 0.08)
+    step(db, P, CFG, later)
+    await feed(db, later + 60, later + 2 * H, 0.05, 0.50)          # спред снова высокий
+    assert step(db, P, CFG, later + 2 * H) == []                   # 2 ч < кулдаун 3 ч
+    await feed(db, later + 2 * H + 60, later + 4 * H + 60, 0.05, 0.50)
+    ev = step(db, P, CFG, later + 4 * H + 60)                      # 4 ч > кулдаун 3 ч: можно открыть снова
+    assert [e.kind for e in ev] == ["open"]
+
+
+async def test_max_hold_closes():
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    step(db, P, CFG, NOW)
+    far = NOW + 15 * 86400
+    await feed(db, far - H, far, 0.05, 0.50)
+    ev = step(db, P, PaperConfig(max_hold_days=14), far)
+    assert ev and ev[0].kind == "close" and ev[0].reason == "max_hold"
+
+
+class Fake(BaseExchange):
+    def __init__(self, name, rates):
+        self.name, self._rates, self.asked = name, rates, []
+
+    async def fetch_funding(self): return self._rates
+
+    async def fetch_orderbook(self, symbol, depth=20):
+        self.asked.append(symbol)
+        return OrderBook(self.name, symbol, [(99.99, 1000)], [(100.01, 1000)])
+
+
+async def test_collector_fetches_books_for_open_paper_positions():
+    db = Database(":memory:")
+    db.open_paper("OLD", "a", "b", 500, 5, 0.0, 100, 100, 0.001, 0.001, 0.5)
+    mk = lambda ex, sym, apr: FundingRate(ex, sym, apr / 8760, 1, 100)
+    a = Fake("a", [mk("a", "NEW", 0.6), mk("a", "OLD", 0.0)])
+    b = Fake("b", [mk("b", "NEW", 0.0), mk("b", "OLD", 0.0)])
+    await collect_once([a, b], db, top_n=1, notional=100)           # в топ-1 попадает NEW, OLD — только из-за paper
+    assert "OLD" in a.asked and "OLD" in b.asked and "NEW" in a.asked

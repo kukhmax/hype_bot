@@ -12,6 +12,8 @@ from dotenv import load_dotenv
 
 from core.collector import collect_once, refresh_limits
 from core.health import HealthMonitor
+from core.paper import Scenario
+from core import paper_engine
 from core.scanner import ScanParams
 from exchanges.extended import Extended
 from exchanges.hyperliquid import Hyperliquid
@@ -61,6 +63,15 @@ async def purge_loop(cfg: dict, db: Database):
         await asyncio.sleep(cfg["purge_interval_hours"] * 3600)
 
 
+def make_paper_config(cfg: dict) -> paper_engine.PaperConfig | None:
+    pc = cfg.get("paper") or {}
+    if not pc.get("enabled"):
+        return None
+    scenarios = tuple(Scenario(name, **vals) for name, vals in pc["scenarios"].items())
+    return paper_engine.PaperConfig(pc["capital_usd"], pc["max_positions"], pc["reopen_cooldown_hours"],
+                                    pc["max_hold_days"], scenarios)
+
+
 async def safe_notify(tg, text: str):
     """Сбой Telegram не должен ронять сбор данных."""
     if tg:
@@ -72,6 +83,8 @@ async def safe_notify(tg, text: str):
 
 async def collect_loop(cfg: dict, db: Database, tg):
     monitor = HealthMonitor()
+    paper_cfg = make_paper_config(cfg)
+    base_params = make_params(cfg)
     async with contextlib.AsyncExitStack() as stack:
         exchanges = [await stack.enter_async_context(
                         EXCHANGES[n](c["base_url"], c["funding_interval_hours"]))
@@ -90,6 +103,13 @@ async def collect_loop(cfg: dict, db: Database, tg):
                 if tg:
                     await tg.send_signals()
                     await tg.check_positions()
+                if paper_cfg:
+                    params = tg.params if tg else base_params
+                    for ev in paper_engine.step(db, params, paper_cfg, time.time()):
+                        log.info("paper %s #%d %s %s→%s%s", ev.kind, ev.position.id, ev.position.symbol,
+                                 ev.position.long_ex, ev.position.short_ex, f" ({ev.reason})" if ev.reason else "")
+                        if tg:
+                            await tg.notify_paper(ev)
             except Exception as err:
                 log.exception("сбой цикла")
                 msg = monitor.crash(time.time(), err)

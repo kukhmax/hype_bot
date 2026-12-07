@@ -91,6 +91,17 @@ def signal_keyboard(o: Opportunity) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=[row]) if row else None
 
 
+def format_paper_event(ev) -> str:
+    p = ev.position
+    head = f"📝 Paper #{p.id} {e(p.symbol)}: лонг {p.long_ex} / шорт {p.short_ex}, ${p.notional:,.0f}"
+    if ev.kind == "open":
+        return f"{head} — открыта (спред {p.spread_apr0:.0%} APR)"
+    hours = ((p.closed_at or p.opened_at) - p.opened_at) / 3600
+    res = " | ".join(f"{r.scenario} {r.net:+.2f}$" for r in ev.results)
+    thin = "\n⚠️ стакан на выходе тонкий — выход оценён с проскальзыванием 2%" if ev.thin_exit else ""
+    return f"{head} — закрыта: {e(ev.reason)}, {hours:.1f} ч\n{res}{thin}"
+
+
 class FundingBot:
     def __init__(self, token: str, chat_id: int, db: Database, params: ScanParams, signal_cooldown_hours: float):
         self.bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
@@ -232,6 +243,10 @@ class FundingBot:
         return (check_spread_alerts(self.db, p, self.params, now)
                 + check_liquidation(self.db, p, self.params, now)
                 + check_better_pair(self.db, p, self.params, now))
+
+    async def notify_paper(self, ev) -> None:
+        """Уведомление об открытии/закрытии виртуальной связки (оформление — шаг 3)."""
+        await self.notify(format_paper_event(ev))
 
     async def notify(self, text: str):
         await self.bot.send_message(self.chat_id, text)

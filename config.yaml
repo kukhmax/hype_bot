@@ -46,3 +46,16 @@ exchanges:
     enabled: true
     base_url: https://api.starknet.extended.exchange
     funding_interval_hours: 1
+
+# Paper-торговля на реальных данных (виртуальные сделки по сигналам бота)
+paper:
+  enabled: true
+  capital_usd: 1000           # виртуальный капитал (сумма номиналов открытых связок)
+  max_positions: 3
+  reopen_cooldown_hours: 3    # не открывать монету повторно сразу после закрытия
+  max_hold_days: 14
+  # сценарии исполнения: одни и те же сделки оцениваются по всем сразу
+  scenarios:
+    base:   {slip_mult: 1.0, extra_slip_bps: 0,  fee_mult: 1.0, funding_haircut: 0.0}
+    stress: {slip_mult: 2.0, extra_slip_bps: 5,  fee_mult: 1.5, funding_haircut: 0.2}
+    worst:  {slip_mult: 3.0, extra_slip_bps: 15, fee_mult: 2.0, funding_haircut: 0.4}
