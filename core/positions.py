@@ -70,3 +70,30 @@ def reference_price(marks: dict[tuple[str, str], float | None], ex: str, symbol:
         return own
     others = [v for (e, s), v in marks.items() if s == symbol and v]
     return sum(others) / len(others) if others else None
+
+
+CB_PREFIX = "o|"
+TEST_NOTIONAL = 100
+
+
+def make_callback(symbol: str, long_ex: str, short_ex: str, notional: float) -> str | None:
+    """callback_data кнопки «Открыл»; лимит Telegram — 64 байта, при превышении кнопки не будет."""
+    data = f"{CB_PREFIX}{symbol}|{long_ex}|{short_ex}|{int(notional)}"
+    return data if len(data.encode()) <= 64 else None
+
+
+def parse_callback(data: str | None, known_exchanges: set[str]) -> tuple[str, str, str, float] | None:
+    if not data or not data.startswith(CB_PREFIX):
+        return None
+    parts = data[len(CB_PREFIX):].split("|")
+    if len(parts) != 4:
+        return None
+    sym, long_ex, short_ex, n = parts
+    try:
+        notional = float(n)
+    except ValueError:
+        return None
+    if long_ex not in known_exchanges or short_ex not in known_exchanges or long_ex == short_ex \
+            or notional <= 0 or not sym:
+        return None
+    return sym, long_ex, short_ex, notional

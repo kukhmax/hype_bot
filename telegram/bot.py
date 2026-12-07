@@ -10,11 +10,12 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from core.alerts import Alert, check_better_pair, check_liquidation, check_spread_alerts
 from core.pnl import PnL, position_pnl
-from core.positions import OpenArgsError, Position, parse_open, reference_price
+from core.positions import (TEST_NOTIONAL, OpenArgsError, Position, make_callback, parse_callback,
+                            parse_open, reference_price)
 from core.scanner import Opportunity, ScanParams, all_spreads, group_by_symbol, latest_rates, scan
 from storage.db import Database
 
@@ -70,6 +71,18 @@ def format_positions(items: list[tuple[Position, PnL]]) -> str:
         f"{p.leverage:g}x, {x.hours:.1f} ч\n    {format_pnl(x)}" for p, x in items)
 
 
+def signal_keyboard(o: Opportunity) -> InlineKeyboardMarkup | None:
+    """Кнопки «Открыл»: тестовый объём и рекомендованный; нажатие регистрирует связку."""
+    sizes = sorted({TEST_NOTIONAL, int(o.notional)} & set(range(TEST_NOTIONAL, int(o.notional) + 1)))
+    row = []
+    for n in sizes:
+        cb = make_callback(o.symbol, o.long_ex, o.short_ex, n)
+        if cb:
+            label = f"✅ Открыл ${n:,}" + (" (тест)" if n == TEST_NOTIONAL and len(sizes) > 1 else "")
+            row.append(InlineKeyboardButton(text=label, callback_data=cb))
+    return InlineKeyboardMarkup(inline_keyboard=[row]) if row else None
+
+
 class FundingBot:
     def __init__(self, token: str, chat_id: int, db: Database, params: ScanParams, signal_cooldown_hours: float):
         self.bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
@@ -86,8 +99,28 @@ class FundingBot:
             return self.base_params
         return dataclasses.replace(self.base_params, entry_threshold_apr=float(thr))
 
+    def register_position(self, sym: str, lo: str, sh: str, notional: float, leverage: float = 2.0) -> int:
+        """Регистрирует связку; цены входа — текущие mark price (у Lighter — по остальным биржам)."""
+        marks = {(ex, s): mk for ex, s, _a, mk, _t in
+                 self.db.latest_funding(time.time() - self.params.max_data_age_sec)}
+        return self.db.open_position(sym, lo, sh, notional, leverage, time.time(),
+                                     reference_price(marks, lo, sym), reference_price(marks, sh, sym))
+
+    def register_from_callback(self, data: str) -> tuple[bool, str]:
+        """Нажатие кнопки «Открыл» -> (успех, текст ответа)."""
+        parsed = parse_callback(data, set(self.params.fees or {}))
+        if not parsed:
+            return False, "Некорректные данные кнопки"
+        sym, lo, sh, notional = parsed
+        if any(r[1:4] == (sym, lo, sh) for r in self.db.open_positions()):
+            return False, "Эта связка уже зарегистрирована"
+        pid = self.register_position(sym, lo, sh, notional)
+        return True, (f"Связка #{pid} зарегистрирована: {e(sym)}, лонг {lo}, шорт {sh}, "
+                      f"${notional:,.0f} на ногу, плечо 2x. Цены входа — на момент нажатия")
+
     def _register(self):
         self.dp.message.filter(F.chat.id == self.chat_id)   # отвечаем только владельцу
+        self.dp.callback_query.filter(F.message.chat.id == self.chat_id)
 
         @self.dp.message(Command("start", "help"))
         async def start(m: Message):
@@ -115,12 +148,17 @@ class FundingBot:
             except OpenArgsError as err:
                 await m.answer(html.escape(str(err)))
                 return
-            marks = {(ex, s): mk for ex, s, _a, mk, _t in
-                     self.db.latest_funding(time.time() - self.params.max_data_age_sec)}
-            pid = self.db.open_position(sym, lo, sh, notional, lev, time.time(),
-                                        reference_price(marks, lo, sym), reference_price(marks, sh, sym))
+            pid = self.register_position(sym, lo, sh, notional, lev)
             await m.answer(f"Связка #{pid} зарегистрирована: {e(sym)}, лонг {lo}, шорт {sh}, "
                            f"${notional:,.0f} на ногу, плечо {lev:g}x")
+
+        @self.dp.callback_query(F.data.startswith("o|"))
+        async def opened(cb: CallbackQuery):
+            ok, text = self.register_from_callback(cb.data)
+            await cb.answer(text if not ok else "Зарегистрировано", show_alert=not ok)
+            if ok and cb.message:
+                await cb.message.edit_reply_markup(reply_markup=None)    # убрать кнопки, чтобы не нажать дважды
+                await cb.message.answer(text)
 
         @self.dp.message(Command("positions"))
         async def positions(m: Message):
@@ -159,7 +197,8 @@ class FundingBot:
             last = self.db.last_signal(key)
             if last and now - last < self.cooldown:
                 continue
-            await self.bot.send_message(self.chat_id, format_signal(best, alts), parse_mode="HTML")
+            await self.bot.send_message(self.chat_id, format_signal(best, alts), parse_mode="HTML",
+                                        reply_markup=signal_keyboard(best))
             self.db.mark_signal(key, now)
             sent += 1
             log.info("сигнал отправлен: %s APR=%.0f%% объём=$%.0f (других пар: %d)",
