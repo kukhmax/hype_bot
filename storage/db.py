@@ -29,6 +29,17 @@ CREATE TABLE IF NOT EXISTS market_limits (
     exchange TEXT NOT NULL, symbol TEXT NOT NULL, min_base REAL NOT NULL, step_base REAL NOT NULL,
     min_quote REAL NOT NULL, ts REAL NOT NULL, PRIMARY KEY (exchange, symbol)
 );
+CREATE TABLE IF NOT EXISTS paper_positions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, long_ex TEXT NOT NULL, short_ex TEXT NOT NULL,
+    notional REAL NOT NULL, quantity REAL NOT NULL, opened_at REAL NOT NULL, closed_at REAL, close_reason TEXT,
+    mid_long0 REAL NOT NULL, mid_short0 REAL NOT NULL, slip_buy_long0 REAL NOT NULL, slip_sell_short0 REAL NOT NULL,
+    spread_apr0 REAL NOT NULL,
+    mid_long1 REAL, mid_short1 REAL, slip_sell_long1 REAL, slip_buy_short1 REAL
+);
+CREATE TABLE IF NOT EXISTS paper_results (
+    position_id INTEGER NOT NULL, scenario TEXT NOT NULL, funding REAL NOT NULL, fees REAL NOT NULL,
+    price_pnl REAL NOT NULL, net REAL NOT NULL, PRIMARY KEY (position_id, scenario)
+);
 CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL,
     long_ex TEXT NOT NULL, short_ex TEXT NOT NULL, notional REAL NOT NULL, leverage REAL NOT NULL,
@@ -130,6 +141,41 @@ class Database:
     def market_limits(self, since: float) -> dict[tuple[str, str], MarketLimit]:
         rows = self.query("SELECT exchange, symbol, min_base, step_base, min_quote FROM market_limits WHERE ts >= ?", (since,))
         return {(r[0], r[1]): MarketLimit(*r) for r in rows}
+
+    # ---- paper-торговля ----
+    PAPER_COLS = ("id, symbol, long_ex, short_ex, notional, quantity, opened_at, closed_at, close_reason, mid_long0, "
+                  "mid_short0, slip_buy_long0, slip_sell_short0, spread_apr0, mid_long1, mid_short1, "
+                  "slip_sell_long1, slip_buy_short1")
+
+    def open_paper(self, symbol, long_ex, short_ex, notional, quantity, opened_at, mid_long0, mid_short0,
+                   slip_buy_long0, slip_sell_short0, spread_apr0) -> int:
+        with self._lock, self._conn:
+            return self._conn.execute(
+                "INSERT INTO paper_positions (symbol,long_ex,short_ex,notional,quantity,opened_at,mid_long0,mid_short0,"
+                "slip_buy_long0,slip_sell_short0,spread_apr0) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (symbol, long_ex, short_ex, notional, quantity, opened_at, mid_long0, mid_short0,
+                 slip_buy_long0, slip_sell_short0, spread_apr0)).lastrowid
+
+    def close_paper(self, pos_id: int, closed_at: float, reason: str, mid_long1, mid_short1,
+                    slip_sell_long1, slip_buy_short1, results: list[tuple]):
+        """results: [(scenario, funding, fees, price_pnl, net)]"""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE paper_positions SET closed_at=?, close_reason=?, mid_long1=?, mid_short1=?, slip_sell_long1=?, "
+                "slip_buy_short1=? WHERE id=? AND closed_at IS NULL",
+                (closed_at, reason, mid_long1, mid_short1, slip_sell_long1, slip_buy_short1, pos_id))
+            self._conn.executemany("INSERT OR REPLACE INTO paper_results VALUES (?,?,?,?,?,?)",
+                                   [(pos_id, *r) for r in results])
+
+    def paper_positions(self, closed: bool | None = None) -> list[tuple]:
+        where = "" if closed is None else (" WHERE closed_at IS NOT NULL" if closed else " WHERE closed_at IS NULL")
+        return self.query(f"SELECT {self.PAPER_COLS} FROM paper_positions{where} ORDER BY id")
+
+    def paper_results(self, pos_id: int | None = None) -> list[tuple]:
+        """[(position_id, scenario, funding, fees, price_pnl, net)]"""
+        if pos_id is None:
+            return self.query("SELECT * FROM paper_results ORDER BY position_id")
+        return self.query("SELECT * FROM paper_results WHERE position_id=?", (pos_id,))
 
     # ---- связки ----
     POS_COLS = ("id, symbol, long_ex, short_ex, notional, leverage, opened_at, closed_at, "
