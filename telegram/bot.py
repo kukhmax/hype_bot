@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import html
 import logging
+import math
 import time
 
 from aiogram import Bot, Dispatcher, F
@@ -34,11 +35,16 @@ def e(x) -> str:
     return html.escape(str(x))
 
 
+def size_text(o: Opportunity) -> str:
+    return (f"{o.quantity:,.10g} {e(o.symbol)} ≈ ${o.notional:,.0f}" if o.quantity else f"${o.notional:,.0f}")
+
+
 def format_signal(o: Opportunity, alts: list[Opportunity] | tuple = ()) -> str:
     text = (f"🔔 <b>{e(o.symbol)}</b>: APR {o.spread_apr:.0%}\n"
             f"Лонг: <b>{o.long_ex}</b> · Шорт: <b>{o.short_ex}</b>\n"
             f"Держится: {o.persisted_hours:.1f} ч\n"
-            f"Объём: ${o.notional:,.0f} на ногу{' (ограничен глубиной стакана)' if o.depth_limited else ''}\n"
+            f"Объём: {size_text(o)} на ногу{' (ограничен глубиной стакана)' if o.depth_limited else ''}\n"
+            + (f"Минимум бирж по этой связке: ≈${o.min_notional:,.0f}\n" if o.min_notional else "") +
             f"Издержки (4 комиссии + проскальзывание{' + разница цен ' + format(o.basis_pct, '.2%') if o.basis_pct else ''}): "
             f"{o.cost_pct:.2%} = ${o.notional * o.cost_pct:.2f}\n"
             f"Доход: ${o.daily_income:.2f}/день · окупаемость {o.payback_days:.1f} дн\n"
@@ -72,14 +78,16 @@ def format_positions(items: list[tuple[Position, PnL]]) -> str:
 
 
 def signal_keyboard(o: Opportunity) -> InlineKeyboardMarkup | None:
-    """Кнопки «Открыл»: тестовый объём и рекомендованный; нажатие регистрирует связку."""
-    sizes = sorted({TEST_NOTIONAL, int(o.notional)} & set(range(TEST_NOTIONAL, int(o.notional) + 1)))
+    """Кнопки «Открыл»: тестовый объём (не меньше минимума бирж) и рекомендованный."""
+    rec = int(o.notional)
+    test = max(TEST_NOTIONAL, math.ceil(o.min_notional))
+    sizes = sorted({test, rec}) if test <= rec else [rec]
     row = []
     for n in sizes:
         cb = make_callback(o.symbol, o.long_ex, o.short_ex, n)
         if cb:
-            label = f"✅ Открыл ${n:,}" + (" (тест)" if n == TEST_NOTIONAL and len(sizes) > 1 else "")
-            row.append(InlineKeyboardButton(text=label, callback_data=cb))
+            tag = " (тест)" if n == test and len(sizes) > 1 else ""
+            row.append(InlineKeyboardButton(text=f"✅ Открыл ${n:,}{tag}", callback_data=cb))
     return InlineKeyboardMarkup(inline_keyboard=[row]) if row else None
 
 
