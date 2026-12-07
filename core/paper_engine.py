@@ -97,3 +97,32 @@ def step(db: Database, params: ScanParams, cfg: PaperConfig, now: float) -> list
             open_pos.append(p)
             free -= n
     return events
+
+
+@dataclass(frozen=True)
+class PaperSummary:
+    capital: float
+    used: float
+    scenarios: tuple[str, ...]
+    open: tuple[tuple[PaperPosition, tuple[Result, ...], bool], ...]       # (позиция, оценка «если закрыть сейчас», есть ли свежий стакан)
+    closed_count: int
+    totals: dict                                                            # сценарий -> (сумма net, число в плюсе)
+    recent: tuple[tuple[PaperPosition, dict], ...]                         # последние закрытые: (позиция, {сценарий: net})
+
+
+def summarize(db: Database, params: ScanParams, cfg: PaperConfig, now: float, recent_n: int = 5) -> PaperSummary:
+    names = tuple(s.name for s in cfg.scenarios)
+    open_items = []
+    for row in db.paper_positions(closed=False):
+        p = PaperPosition.from_row(row)
+        q = quote_for_exit(db, p, now, params.max_data_age_sec)
+        open_items.append((p, tuple(evaluate_position(db, p, params, cfg.scenarios, now, q)), q is not None))
+    by_pos: dict[int, dict[str, float]] = {}
+    for pid, scen, _f, _fe, _pp, net in db.paper_results():
+        by_pos.setdefault(pid, {})[scen] = net
+    closed = [PaperPosition.from_row(r) for r in db.paper_positions(closed=True)]
+    totals = {n: (sum(by_pos.get(p.id, {}).get(n, 0.0) for p in closed),
+                  sum(1 for p in closed if by_pos.get(p.id, {}).get(n, 0.0) > 0)) for n in names}
+    recent = tuple((p, by_pos.get(p.id, {})) for p in closed[-recent_n:][::-1])
+    return PaperSummary(cfg.capital_usd, sum(p.notional for p, _r, _q in open_items), names, tuple(open_items),
+                        len(closed), totals, recent)

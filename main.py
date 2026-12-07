@@ -81,9 +81,8 @@ async def safe_notify(tg, text: str):
             log.exception("не удалось отправить уведомление в Telegram")
 
 
-async def collect_loop(cfg: dict, db: Database, tg):
+async def collect_loop(cfg: dict, db: Database, tg, paper_cfg):
     monitor = HealthMonitor()
-    paper_cfg = make_paper_config(cfg)
     base_params = make_params(cfg)
     async with contextlib.AsyncExitStack() as stack:
         exchanges = [await stack.enter_async_context(
@@ -120,14 +119,15 @@ async def collect_loop(cfg: dict, db: Database, tg):
 
 async def run(cfg: dict):
     db = Database(cfg["db_path"])
+    paper_cfg = make_paper_config(cfg)
     token, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
     tg = None
     if token and chat:
         from telegram.bot import FundingBot
-        tg = FundingBot(token, int(chat), db, make_params(cfg), cfg["scanner"]["signal_cooldown_hours"])
+        tg = FundingBot(token, int(chat), db, make_params(cfg), cfg["scanner"]["signal_cooldown_hours"], paper_cfg)
     else:
         log.warning("TELEGRAM_BOT_TOKEN/CHAT_ID не заданы — работает только сбор данных")
-    tasks = [collect_loop(cfg, db, tg), purge_loop(cfg, db)] + ([tg.poll()] if tg else [])
+    tasks = [collect_loop(cfg, db, tg, paper_cfg), purge_loop(cfg, db)] + ([tg.poll()] if tg else [])
     await asyncio.gather(*tasks)
 
 

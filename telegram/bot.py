@@ -14,6 +14,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from core.alerts import Alert, check_better_pair, check_liquidation, check_spread_alerts
+from core import paper_engine
 from core.pnl import PnL, position_pnl
 from core.positions import (TEST_NOTIONAL, OpenArgsError, Position, make_callback, parse_callback,
                             parse_open, reference_price)
@@ -27,7 +28,8 @@ ILLIQUID_TTL = 3600   # столько часов помним, что стак�
 
 HELP = ("/status — состояние\n/top — топ-5 спредов\n/threshold 30 — порог входа, % APR\n"
         "/open BTC hyperliquid lighter 500 — зарегистрировать связку (лонг, шорт, $ на ногу)\n"
-        "/positions — открытые связки\n/close 1 — закрыть связку №1")
+        "/positions — открытые связки\n/close 1 — закрыть связку №1\n"
+        "/paper — виртуальная торговля: итоги и открытые позиции")
 
 
 def e(x) -> str:
@@ -91,6 +93,30 @@ def signal_keyboard(o: Opportunity) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=[row]) if row else None
 
 
+def format_paper_summary(sm) -> str:
+    lines = [f"📝 <b>Paper-торговля</b> (виртуальный капитал ${sm.capital:,.0f}, занято ${sm.used:,.0f})",
+             f"Закрыто: {sm.closed_count} · открыто: {len(sm.open)}"]
+    if sm.closed_count:
+        lines.append("Итог по закрытым (сумма · в плюсе):\n" + "\n".join(
+            f"  {n}: {sm.totals[n][0]:+.2f}$ · {sm.totals[n][1]}/{sm.closed_count}" for n in sm.scenarios))
+    if sm.open:
+        lines.append("<b>Открытые</b> (оценка, если закрыть сейчас):")
+        for p, results, has_book in sm.open:
+            res = " | ".join(f"{r.scenario} {r.net:+.2f}$" for r in results)
+            note = "" if has_book else " (нет свежего стакана — цены входа)"
+            lines.append(f"#{p.id} {e(p.symbol)} {p.long_ex}→{p.short_ex} ${p.notional:,.0f} · "
+                         f"{(time.time() - p.opened_at) / 3600:.1f} ч\n   {res}{note}")
+    if sm.recent:
+        lines.append("<b>Последние закрытые</b>:")
+        for p, nets in sm.recent:
+            res = " | ".join(f"{n} {nets.get(n, 0.0):+.2f}$" for n in sm.scenarios)
+            lines.append(f"#{p.id} {e(p.symbol)} {p.long_ex}→{p.short_ex} · {e(p.close_reason)} · "
+                         f"{(p.closed_at - p.opened_at) / 3600:.1f} ч\n   {res}")
+    if not (sm.open or sm.recent):
+        lines.append("Пока сделок нет: бот откроет виртуальную связку, когда появится сигнал.")
+    return "\n".join(lines)
+
+
 def format_paper_event(ev) -> str:
     p = ev.position
     head = f"📝 Paper #{p.id} {e(p.symbol)}: лонг {p.long_ex} / шорт {p.short_ex}, ${p.notional:,.0f}"
@@ -103,11 +129,12 @@ def format_paper_event(ev) -> str:
 
 
 class FundingBot:
-    def __init__(self, token: str, chat_id: int, db: Database, params: ScanParams, signal_cooldown_hours: float):
+    def __init__(self, token: str, chat_id: int, db: Database, params: ScanParams, signal_cooldown_hours: float, paper_cfg=None):
         self.bot = Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
         self.dp = Dispatcher()
         self.chat_id, self.db, self.base_params = chat_id, db, params
         self.cooldown = signal_cooldown_hours * 3600
+        self.paper_cfg = paper_cfg
         self._register()
 
     @property
@@ -196,6 +223,14 @@ class FundingBot:
             await m.answer(f"Связка #{p.id} ({e(p.symbol)}) закрыта.\n"
                            f"{format_pnl(position_pnl(self.db, p, self.params, now), closed=True)}",
                            parse_mode="HTML")
+
+        @self.dp.message(Command("paper"))
+        async def paper(m: Message):
+            if not self.paper_cfg:
+                await m.answer("Paper-торговля выключена (paper.enabled в config.yaml)")
+                return
+            await m.answer(format_paper_summary(
+                paper_engine.summarize(self.db, self.params, self.paper_cfg, time.time())))
 
         @self.dp.message(Command("threshold"))
         async def threshold(m: Message, command: CommandObject):

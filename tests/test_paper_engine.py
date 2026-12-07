@@ -109,3 +109,36 @@ async def test_collector_fetches_books_for_open_paper_positions():
     b = Fake("b", [mk("b", "NEW", 0.0), mk("b", "OLD", 0.0)])
     await collect_once([a, b], db, top_n=1, notional=100)           # в топ-1 попадает NEW, OLD — только из-за paper
     assert "OLD" in a.asked and "OLD" in b.asked and "NEW" in a.asked
+
+
+async def test_summary_and_telegram_text():
+    from core.paper_engine import summarize
+    from telegram.bot import format_paper_event, format_paper_summary
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    step(db, P, CFG, NOW)
+    sm = summarize(db, P, CFG, NOW + 60)
+    assert sm.closed_count == 0 and len(sm.open) == 1 and sm.used == 1000
+    text = format_paper_summary(sm)
+    assert "Открытые" in text and "base" in text and "worst" in text
+    later = NOW + 5 * H
+    await feed(db, NOW + 60, later, 0.05, 0.08)
+    closed_ev = step(db, P, CFG, later)[0]
+    assert "закрыта" in format_paper_event(closed_ev) and "low_spread" in format_paper_event(closed_ev)
+    sm2 = summarize(db, P, CFG, later)
+    assert sm2.closed_count == 1 and not sm2.open and sm2.used == 0
+    total_base = sm2.totals["base"][0]
+    assert total_base == pytest.approx(sum(r.net for r in closed_ev.results if r.scenario == "base"))
+    assert sm2.totals["base"][0] > sm2.totals["stress"][0] > sm2.totals["worst"][0]
+    assert "Последние закрытые" in format_paper_summary(sm2)
+
+
+def test_html_safe_paper_texts():
+    import re
+    from core.paper import PaperPosition
+    from core.paper_engine import PaperSummary
+    from telegram.bot import format_paper_summary
+    pos = PaperPosition(1, "A<b>&<i>", "a", "b", 500, 5, 0.0, 3600.0, "low<x>", 100, 100, 0, 0, 0.5)
+    sm = PaperSummary(1000, 0, ("base",), (), 1, {"base": (1.0, 1)}, ((pos, {"base": 1.0}),))
+    tags = set(re.findall(r"</?([a-zA-Z]+)", format_paper_summary(sm)))
+    assert tags <= {"b"}
