@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import html
+import logging
 import time
 
 from aiogram import Bot, Dispatcher, F
@@ -16,6 +17,8 @@ from core.pnl import PnL, position_pnl
 from core.positions import OpenArgsError, Position, parse_open, reference_price
 from core.scanner import Opportunity, ScanParams, all_spreads, latest_rates, scan
 from storage.db import Database
+
+log = logging.getLogger(__name__)
 
 ILLIQUID_TTL = 3600   # столько часов помним, что стакан рынка тонкий
 
@@ -153,6 +156,7 @@ class FundingBot:
             await self.bot.send_message(self.chat_id, format_signal(o), parse_mode="HTML")
             self.db.mark_signal(o.key, now)
             sent += 1
+            log.info("сигнал отправлен: %s APR=%.0f%% объём=$%.0f", o.key, o.spread_apr * 100, o.notional)
         return sent
 
     async def check_positions(self) -> int:
@@ -167,6 +171,7 @@ class FundingBot:
                 await self.bot.send_message(self.chat_id, a.text)
                 self.db.mark_signal(a.key, now)
                 sent += 1
+                log.info("алерт отправлен: %s", a.key)
         return sent
 
     def position_alerts(self, p: Position, now: float) -> list[Alert]:
