@@ -149,3 +149,32 @@ async def test_persisted_hours_shows_real_duration():
     await fill(db, 0.50, 0.05, hours=6)         # спред держится 6 ч, требуется 1 ч
     o = scan(db, P, NOW)[0]
     assert 5.9 <= o.persisted_hours <= 6.1
+
+
+async def fill_px(db, apr_a, apr_b, px_a, px_b, hours=2):
+    """Как fill, но у бирж разные цены."""
+    t = NOW - hours * 3600
+    while t <= NOW:
+        await db.save_funding([FundingRate("a", "BTC", apr_a / 8760, 1, px_a, ts=t),
+                               FundingRate("b", "BTC", apr_b / 8760, 1, px_b, ts=t)])
+        t += 60
+    for ex, px in (("a", px_a), ("b", px_b)):
+        await db.save_orderbooks([OrderBook(ex, "BTC", [(px - 0.01, 1000)], [(px + 0.01, 1000)], ts=NOW)])
+
+
+async def test_unfavorable_basis_rejects_and_favorable_ignored():
+    # a: фандинг 50% (шорт), b: 5% (лонг). Лонг на b: если b дороже a на 1% — теряем 1% при входе
+    db = Database(":memory:")
+    await fill_px(db, 0.50, 0.05, px_a=100.0, px_b=101.0)
+    assert scan(db, P, NOW) == []                       # 1% ≈ $10 против $1.23/день — не окупится за 3 дня
+    db2 = Database(":memory:")
+    await fill_px(db2, 0.50, 0.05, px_a=101.0, px_b=100.0)
+    o = scan(db2, P, NOW)[0]
+    assert o.basis_pct == 0.0 and "разница цен" not in format_signal(o)
+
+
+async def test_small_basis_shown_in_signal():
+    db = Database(":memory:")
+    await fill_px(db, 0.50, 0.05, px_a=100.0, px_b=100.05)   # 0.05%
+    o = scan(db, P, NOW)[0]
+    assert 0.0004 < o.basis_pct < 0.0006 and "разница цен" in format_signal(o)

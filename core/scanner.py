@@ -46,6 +46,7 @@ class Opportunity:
     net_hold: float
     persisted_hours: float
     depth_limited: bool = False         # объём урезан до глубины стакана
+    basis_pct: float = 0.0              # невыгодная разница цен между биржами при входе, доля (входит в cost_pct)
 
     @property
     def key(self) -> str:
@@ -116,6 +117,14 @@ def _leg_slippage(bl, bs, n: float) -> tuple[float, float] | None:
     return legs[0], legs[1]
 
 
+def entry_basis_pct(bl, bs) -> float:
+    """Невыгодная разница цен при входе: лонг-биржа дороже шорт-биржи (покупаем дороже, продаём дешевле).
+    Выгодную разницу не засчитываем — консервативно: к моменту выхода она может исчезнуть."""
+    mid = lambda b: (b[0][0][0] + b[1][0][0]) / 2          # b = (bids, asks)
+    ml, ms = mid(bl), mid(bs)
+    return max((ml - ms) / ((ml + ms) / 2), 0.0)
+
+
 def evaluate(db: Database, symbol: str, long_ex: str, short_ex: str, spread_apr: float,
              now: float, p: ScanParams) -> Opportunity | None:
     if spread_apr < p.entry_threshold_apr:
@@ -137,7 +146,8 @@ def evaluate(db: Database, symbol: str, long_ex: str, short_ex: str, spread_apr:
             break
     else:
         return None
-    cost_pct = round_trip_cost_pct(p.fee(long_ex), p.fee(short_ex), legs[0], legs[1])
+    basis = entry_basis_pct(bl, bs)
+    cost_pct = round_trip_cost_pct(p.fee(long_ex), p.fee(short_ex), legs[0], legs[1]) + basis
     daily = n * spread_apr / 365
     cost = n * cost_pct
     if daily <= 0:
@@ -147,7 +157,7 @@ def evaluate(db: Database, symbol: str, long_ex: str, short_ex: str, spread_apr:
     if net <= 0 or payback > p.max_payback_days:
         return None
     return Opportunity(symbol, long_ex, short_ex, spread_apr, n, cost_pct, daily, payback, net, hours,
-                       depth_limited=frac < 1)
+                       depth_limited=frac < 1, basis_pct=basis)
 
 
 def scan(db: Database, p: ScanParams, now: float | None = None) -> list[Opportunity]:
