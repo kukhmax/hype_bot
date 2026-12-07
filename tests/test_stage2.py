@@ -178,3 +178,36 @@ async def test_small_basis_shown_in_signal():
     await fill_px(db, 0.50, 0.05, px_a=100.0, px_b=100.05)   # 0.05%
     o = scan(db, P, NOW)[0]
     assert 0.0004 < o.basis_pct < 0.0006 and "разница цен" in format_signal(o)
+
+
+async def test_one_signal_per_symbol_with_alternatives():
+    from core.scanner import group_by_symbol
+    from telegram.bot import FundingBot
+    db = Database(":memory:")
+    t = NOW - 2 * 3600
+    while t <= NOW:   # BTC: три биржи; a — самая «дорогая» для шорта
+        await db.save_funding([FundingRate("a", "BTC", 0.50 / 8760, 1, 100, ts=t),
+                               FundingRate("b", "BTC", 0.05 / 8760, 1, 100, ts=t),
+                               FundingRate("c", "BTC", 0.20 / 8760, 1, 100, ts=t)])
+        t += 60
+    for ex in "abc":
+        await db.save_orderbooks([OrderBook(ex, "BTC", [(99.99, 1000)], [(100.01, 1000)], ts=NOW)])
+    p = ScanParams(min_persist_hours=1, poll_interval_sec=60, fees={"a": 0.0, "b": 0.0, "c": 0.0})
+    groups = group_by_symbol(scan(db, p, NOW))
+    assert len(groups) == 1 and (groups[0][0].long_ex, groups[0][0].short_ex) == ("b", "a")
+    assert len(groups[0][1]) >= 1 and "Другие пары" in format_signal(groups[0][0], groups[0][1])
+
+    bot = FundingBot("123:ABC", 1, db, p, 6)
+    sent = []
+
+    async def fake(chat, text, **kw):
+        sent.append(text)
+    bot.bot.send_message = fake
+    import time as _t
+    orig, _t.time = _t.time, (lambda: NOW)
+    try:
+        assert await bot.send_signals() == 1       # одно сообщение на монету, хотя пар несколько
+        assert await bot.send_signals() == 0
+    finally:
+        _t.time = orig
+    assert len(sent) == 1

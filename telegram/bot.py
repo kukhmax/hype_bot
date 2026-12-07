@@ -15,7 +15,7 @@ from aiogram.types import Message
 from core.alerts import Alert, check_better_pair, check_liquidation, check_spread_alerts
 from core.pnl import PnL, position_pnl
 from core.positions import OpenArgsError, Position, parse_open, reference_price
-from core.scanner import Opportunity, ScanParams, all_spreads, latest_rates, scan
+from core.scanner import Opportunity, ScanParams, all_spreads, group_by_symbol, latest_rates, scan
 from storage.db import Database
 
 log = logging.getLogger(__name__)
@@ -33,8 +33,8 @@ def e(x) -> str:
     return html.escape(str(x))
 
 
-def format_signal(o: Opportunity) -> str:
-    return (f"🔔 <b>{e(o.symbol)}</b>: APR {o.spread_apr:.0%}\n"
+def format_signal(o: Opportunity, alts: list[Opportunity] | tuple = ()) -> str:
+    text = (f"🔔 <b>{e(o.symbol)}</b>: APR {o.spread_apr:.0%}\n"
             f"Лонг: <b>{o.long_ex}</b> · Шорт: <b>{o.short_ex}</b>\n"
             f"Держится: {o.persisted_hours:.1f} ч\n"
             f"Объём: ${o.notional:,.0f} на ногу{' (ограничен глубиной стакана)' if o.depth_limited else ''}\n"
@@ -42,6 +42,11 @@ def format_signal(o: Opportunity) -> str:
             f"{o.cost_pct:.2%} = ${o.notional * o.cost_pct:.2f}\n"
             f"Доход: ${o.daily_income:.2f}/день · окупаемость {o.payback_days:.1f} дн\n"
             f"Чистыми за горизонт: ${o.net_hold:.2f}")
+    if alts:
+        text += "\nДругие пары по этой монете:\n" + "\n".join(
+            f"• лонг {a.long_ex} / шорт {a.short_ex}: {a.spread_apr:.0%}, чистыми ${a.net_hold:.0f}"
+            for a in alts[:3])
+    return text
 
 
 def format_top(rows: list[tuple[str, str, str, float]]) -> str:
@@ -149,14 +154,16 @@ class FundingBot:
     async def send_signals(self) -> int:
         """Скан + отправка новых сигналов с антиспамом по связке."""
         now, sent = time.time(), 0
-        for o in scan(self.db, self.params, now):
-            last = self.db.last_signal(o.key)
+        for best, alts in group_by_symbol(scan(self.db, self.params, now)):
+            key = f"signal:{best.symbol}"          # антиспам по монете, а не по паре бирж
+            last = self.db.last_signal(key)
             if last and now - last < self.cooldown:
                 continue
-            await self.bot.send_message(self.chat_id, format_signal(o), parse_mode="HTML")
-            self.db.mark_signal(o.key, now)
+            await self.bot.send_message(self.chat_id, format_signal(best, alts), parse_mode="HTML")
+            self.db.mark_signal(key, now)
             sent += 1
-            log.info("сигнал отправлен: %s APR=%.0f%% объём=$%.0f", o.key, o.spread_apr * 100, o.notional)
+            log.info("сигнал отправлен: %s APR=%.0f%% объём=$%.0f (других пар: %d)",
+                     best.key, best.spread_apr * 100, best.notional, len(alts))
         return sent
 
     async def check_positions(self) -> int:

@@ -172,3 +172,12 @@ def scan(db: Database, p: ScanParams, now: float | None = None) -> list[Opportun
             if op:
                 found.append(op)
     return sorted(found, key=lambda o: o.net_hold, reverse=True)
+
+
+def group_by_symbol(ops: list[Opportunity]) -> list[tuple[Opportunity, list[Opportunity]]]:
+    """[(лучшая связка по монете, остальные варианты)], монеты — по убыванию чистой доходности.
+    ops должен быть отсортирован по net_hold (как возвращает scan)."""
+    groups: dict[str, list[Opportunity]] = {}
+    for o in ops:
+        groups.setdefault(o.symbol, []).append(o)
+    return [(v[0], v[1:]) for v in groups.values()]
