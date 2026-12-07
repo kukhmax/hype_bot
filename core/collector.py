@@ -60,3 +60,17 @@ async def collect_once(exchanges: list[BaseExchange], db: Database, depth: int =
         db.mark_illiquid(thin, cycle_ts)
     log.info("funding=%d общих монет=%d стаканов=%d", len(rates), len(common), len(books))
     return {"funding": len(rates), "common": len(common), "books": len(books), "failed": failed}
+
+
+async def refresh_limits(exchanges: list[BaseExchange], db: Database) -> int:
+    """Обновляет минимальные размеры ордеров (меняются редко — достаточно раз в час)."""
+    results = await asyncio.gather(*(e.fetch_limits() for e in exchanges), return_exceptions=True)
+    total = 0
+    for ex, res in zip(exchanges, results):
+        if isinstance(res, Exception):
+            log.error("%s: ошибка загрузки лимитов: %r", ex.name, res)
+            continue
+        db.save_limits(res, time.time())
+        total += len(res)
+    log.info("лимиты ордеров обновлены: %d рынков", total)
+    return total

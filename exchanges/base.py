@@ -34,6 +34,16 @@ class OrderBook:
     ts: float = field(default_factory=time.time)
 
 
+@dataclass(frozen=True)
+class MarketLimit:
+    """Ограничения рынка на размер ордера (в базовой монете и в USD)."""
+    exchange: str
+    symbol: str
+    min_base: float          # минимальный размер ордера, монет
+    step_base: float         # шаг размера, монет
+    min_quote: float = 0.0   # минимальная стоимость ордера, USD
+
+
 class BaseExchange(abc.ABC):
     name: str
 
@@ -70,6 +80,10 @@ class BaseExchange(abc.ABC):
     @abc.abstractmethod
     async def fetch_funding(self) -> list[FundingRate]:
         """Текущий фандинг + mark price по всем перпам."""
+
+    async def fetch_limits(self) -> list[MarketLimit]:
+        """Минимальные размеры ордеров по рынкам; по умолчанию неизвестны."""
+        return []
 
     @abc.abstractmethod
     async def fetch_orderbook(self, symbol: str, depth: int = 20) -> OrderBook | None:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from core.normalizer import normalize_symbol
-from exchanges.base import BaseExchange, FundingRate, OrderBook
+from exchanges.base import BaseExchange, FundingRate, MarketLimit, OrderBook
 
 
 def parse_funding(data, interval_hours: float) -> list[FundingRate]:
@@ -13,6 +13,17 @@ def parse_funding(data, interval_hours: float) -> list[FundingRate]:
             continue
         out.append(FundingRate("lighter", normalize_symbol(r["symbol"]),
                                float(r["rate"]), interval_hours))
+    return out
+
+
+def parse_limits(data) -> list[MarketLimit]:
+    out = []
+    for m in data.get("order_books", []):
+        if m.get("market_type", "perp") != "perp" or m.get("min_base_amount") is None:
+            continue
+        out.append(MarketLimit("lighter", normalize_symbol(m["symbol"]), float(m["min_base_amount"]),
+                               float(f"1e-{int(m.get('supported_size_decimals', 0))}"),
+                               float(m.get("min_quote_amount") or 0)))
     return out
 
 
@@ -40,6 +51,9 @@ class Lighter(BaseExchange):
         rates = parse_funding(await self._get("/api/v1/funding-rates"), self.funding_interval_hours)
         # mark price: середина стакана берётся отдельно (в funding-rates его нет)
         return rates
+
+    async def fetch_limits(self) -> list[MarketLimit]:
+        return parse_limits(await self._get("/api/v1/orderBooks"))
 
     async def fetch_orderbook(self, symbol: str, depth: int = 20) -> OrderBook | None:
         if not self._markets:

@@ -7,7 +7,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-from exchanges.base import FundingRate, OrderBook
+from exchanges.base import FundingRate, MarketLimit, OrderBook
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS funding_snapshots (
@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sent_signals (key TEXT PRIMARY KEY, ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS illiquid (
     exchange TEXT NOT NULL, symbol TEXT NOT NULL, ts REAL NOT NULL, PRIMARY KEY (exchange, symbol)
+);
+CREATE TABLE IF NOT EXISTS market_limits (
+    exchange TEXT NOT NULL, symbol TEXT NOT NULL, min_base REAL NOT NULL, step_base REAL NOT NULL,
+    min_quote REAL NOT NULL, ts REAL NOT NULL, PRIMARY KEY (exchange, symbol)
 );
 CREATE TABLE IF NOT EXISTS positions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL,
@@ -116,6 +120,16 @@ class Database:
 
     def illiquid(self, since: float) -> set[tuple[str, str]]:
         return {(ex, sym) for ex, sym in self.query("SELECT exchange, symbol FROM illiquid WHERE ts >= ?", (since,))}
+
+    # ---- минимальные размеры ордеров ----
+    def save_limits(self, limits: list[MarketLimit], ts: float):
+        with self._lock, self._conn:
+            self._conn.executemany("INSERT OR REPLACE INTO market_limits VALUES (?,?,?,?,?,?)",
+                                   [(m.exchange, m.symbol, m.min_base, m.step_base, m.min_quote, ts) for m in limits])
+
+    def market_limits(self, since: float) -> dict[tuple[str, str], MarketLimit]:
+        rows = self.query("SELECT exchange, symbol, min_base, step_base, min_quote FROM market_limits WHERE ts >= ?", (since,))
+        return {(r[0], r[1]): MarketLimit(*r) for r in rows}
 
     # ---- связки ----
     POS_COLS = ("id, symbol, long_ex, short_ex, notional, leverage, opened_at, closed_at, "

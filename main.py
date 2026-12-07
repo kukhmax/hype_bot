@@ -10,7 +10,7 @@ from pathlib import Path
 import yaml
 from dotenv import load_dotenv
 
-from core.collector import collect_once
+from core.collector import collect_once, refresh_limits
 from core.health import HealthMonitor
 from core.scanner import ScanParams
 from exchanges.extended import Extended
@@ -77,8 +77,12 @@ async def collect_loop(cfg: dict, db: Database, tg):
                         EXCHANGES[n](c["base_url"], c["funding_interval_hours"]))
                      for n, c in cfg["exchanges"].items() if c.get("enabled", True)]
         await safe_notify(tg, "🟢 Бот запущен: " + ", ".join(e.name for e in exchanges))
+        last_limits = 0.0
         while True:
             try:
+                if time.time() - last_limits > 3600:     # лимиты ордеров — раз в час
+                    await refresh_limits(exchanges, db)
+                    last_limits = time.time()
                 res = await collect_once(exchanges, db, cfg["orderbook_depth"], cfg["orderbook_top_n_symbols"],
                                          notional=cfg["scanner"]["min_notional_usd"])   # «тонкий» = не вмещает даже минимальный объём
                 for msg in monitor.update([e.name for e in exchanges], res["failed"]):
