@@ -57,7 +57,15 @@ class Database:
         # для новой БД: освобождённые страницы можно возвращать файловой системе (работает только до создания таблиц)
         self._conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self._conn.executescript(SCHEMA)
+        self._migrate()
         self._lock = threading.RLock()   # соединение общее для потоков to_thread и event loop
+
+    def _migrate(self):
+        """Добавляет колонки, появившиеся после первого релиза (CREATE IF NOT EXISTS старые таблицы не меняет)."""
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(paper_positions)")}
+        if "strategy" not in cols:
+            with self._conn:
+                self._conn.execute("ALTER TABLE paper_positions ADD COLUMN strategy TEXT NOT NULL DEFAULT 'baseline'")
 
     # ---- запись ----
     async def save_funding(self, rows: list[FundingRate]):
@@ -145,16 +153,16 @@ class Database:
     # ---- paper-торговля ----
     PAPER_COLS = ("id, symbol, long_ex, short_ex, notional, quantity, opened_at, closed_at, close_reason, mid_long0, "
                   "mid_short0, slip_buy_long0, slip_sell_short0, spread_apr0, mid_long1, mid_short1, "
-                  "slip_sell_long1, slip_buy_short1")
+                  "slip_sell_long1, slip_buy_short1, strategy")
 
     def open_paper(self, symbol, long_ex, short_ex, notional, quantity, opened_at, mid_long0, mid_short0,
-                   slip_buy_long0, slip_sell_short0, spread_apr0) -> int:
+                   slip_buy_long0, slip_sell_short0, spread_apr0, strategy: str = "baseline") -> int:
         with self._lock, self._conn:
             return self._conn.execute(
                 "INSERT INTO paper_positions (symbol,long_ex,short_ex,notional,quantity,opened_at,mid_long0,mid_short0,"
-                "slip_buy_long0,slip_sell_short0,spread_apr0) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "slip_buy_long0,slip_sell_short0,spread_apr0,strategy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (symbol, long_ex, short_ex, notional, quantity, opened_at, mid_long0, mid_short0,
-                 slip_buy_long0, slip_sell_short0, spread_apr0)).lastrowid
+                 slip_buy_long0, slip_sell_short0, spread_apr0, strategy)).lastrowid
 
     def close_paper(self, pos_id: int, closed_at: float, reason: str, mid_long1, mid_short1,
                     slip_sell_long1, slip_buy_short1, results: list[tuple]):
@@ -167,9 +175,15 @@ class Database:
             self._conn.executemany("INSERT OR REPLACE INTO paper_results VALUES (?,?,?,?,?,?)",
                                    [(pos_id, *r) for r in results])
 
-    def paper_positions(self, closed: bool | None = None) -> list[tuple]:
-        where = "" if closed is None else (" WHERE closed_at IS NOT NULL" if closed else " WHERE closed_at IS NULL")
-        return self.query(f"SELECT {self.PAPER_COLS} FROM paper_positions{where} ORDER BY id")
+    def paper_positions(self, closed: bool | None = None, strategy: str | None = None) -> list[tuple]:
+        conds, args = [], []
+        if closed is not None:
+            conds.append("closed_at IS NOT NULL" if closed else "closed_at IS NULL")
+        if strategy is not None:
+            conds.append("strategy = ?")
+            args.append(strategy)
+        where = (" WHERE " + " AND ".join(conds)) if conds else ""
+        return self.query(f"SELECT {self.PAPER_COLS} FROM paper_positions{where} ORDER BY id", tuple(args))
 
     def paper_results(self, pos_id: int | None = None) -> list[tuple]:
         """[(position_id, scenario, funding, fees, price_pnl, net)]"""

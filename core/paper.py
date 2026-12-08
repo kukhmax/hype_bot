@@ -58,6 +58,7 @@ class PaperPosition:
     mid_short1: float | None = None
     slip_sell_long1: float | None = None
     slip_buy_short1: float | None = None
+    strategy: str = "baseline"
 
     @classmethod
     def from_row(cls, row: tuple) -> "PaperPosition":
