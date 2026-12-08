@@ -68,8 +68,12 @@ def make_paper_config(cfg: dict) -> paper_engine.PaperConfig | None:
     if not pc.get("enabled"):
         return None
     scenarios = tuple(Scenario(name, **vals) for name, vals in pc["scenarios"].items())
+    strategies = tuple((name, dict(vals or {})) for name, vals in (pc.get("strategies") or {"baseline": {}}).items())
+    base = make_params(cfg)
+    for name, overrides in strategies:           # ошибка в конфиге — сразу при старте, а не в середине работы
+        paper_engine.variant_params(base, overrides)
     return paper_engine.PaperConfig(pc["capital_usd"], pc["max_positions"], pc["reopen_cooldown_hours"],
-                                    pc["max_hold_days"], scenarios)
+                                    pc["max_hold_days"], scenarios, strategies)
 
 
 async def safe_notify(tg, text: str):

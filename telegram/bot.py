@@ -29,7 +29,7 @@ ILLIQUID_TTL = 3600   # столько часов помним, что стак�
 HELP = ("/status — состояние\n/top — топ-5 спредов\n/threshold 30 — порог входа, % APR\n"
         "/open BTC hyperliquid lighter 500 — зарегистрировать связку (лонг, шорт, $ на ногу)\n"
         "/positions — открытые связки\n/close 1 — закрыть связку №1\n"
-        "/paper — виртуальная торговля: итоги и открытые позиции")
+        "/paper — виртуальная торговля: сравнение стратегий; /paper имя — одна стратегия")
 
 
 def e(x) -> str:
@@ -93,25 +93,33 @@ def signal_keyboard(o: Opportunity) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=[row]) if row else None
 
 
+def _nets(sc_names, nets: dict) -> str:
+    return " | ".join(f"{n} {nets.get(n, 0.0):+.2f}$" for n in sc_names)
+
+
 def format_paper_summary(sm) -> str:
-    lines = [f"📝 <b>Paper-торговля</b> (виртуальный капитал ${sm.capital:,.0f}, занято ${sm.used:,.0f})",
-             f"Закрыто: {sm.closed_count} · открыто: {len(sm.open)}"]
-    if sm.closed_count:
-        lines.append("Итог по закрытым (сумма · в плюсе):\n" + "\n".join(
+    title = f"стратегия {e(sm.strategy)}" if sm.strategy else "сравнение стратегий"
+    lines = [f"📝 <b>Paper-торговля</b> — {title} (виртуальный капитал ${sm.capital:,.0f}, занято ${sm.used:,.0f})"]
+    if not sm.strategy and sm.by_strategy:
+        for name, st in sm.by_strategy.items():
+            nets = {n: v[0] for n, v in st.totals.items()}
+            wins = st.totals[sm.scenarios[0]][1] if sm.scenarios else 0
+            lines.append(f"<b>{e(name)}</b>: закрыто {st.closed} (в плюсе по {sm.scenarios[0]}: {wins}), открыто {st.open}\n"
+                         f"   итог: {_nets(sm.scenarios, nets)}")
+    elif sm.closed_count:
+        lines.append(f"Закрыто: {sm.closed_count}, открыто: {len(sm.open)}\nИтог по закрытым (сумма · в плюсе):\n" + "\n".join(
             f"  {n}: {sm.totals[n][0]:+.2f}$ · {sm.totals[n][1]}/{sm.closed_count}" for n in sm.scenarios))
     if sm.open:
         lines.append("<b>Открытые</b> (оценка, если закрыть сейчас):")
         for p, results, has_book in sm.open:
-            res = " | ".join(f"{r.scenario} {r.net:+.2f}$" for r in results)
             note = "" if has_book else " (нет свежего стакана — цены входа)"
-            lines.append(f"#{p.id} {e(p.symbol)} {p.long_ex}→{p.short_ex} ${p.notional:,.0f} · "
-                         f"{(time.time() - p.opened_at) / 3600:.1f} ч\n   {res}{note}")
+            lines.append(f"#{p.id} [{e(p.strategy)}] {e(p.symbol)} {p.long_ex}→{p.short_ex} ${p.notional:,.0f} · "
+                         f"{(time.time() - p.opened_at) / 3600:.1f} ч\n   {_nets(sm.scenarios, {r.scenario: r.net for r in results})}{note}")
     if sm.recent:
         lines.append("<b>Последние закрытые</b>:")
         for p, nets in sm.recent:
-            res = " | ".join(f"{n} {nets.get(n, 0.0):+.2f}$" for n in sm.scenarios)
-            lines.append(f"#{p.id} {e(p.symbol)} {p.long_ex}→{p.short_ex} · {e(p.close_reason)} · "
-                         f"{(p.closed_at - p.opened_at) / 3600:.1f} ч\n   {res}")
+            lines.append(f"#{p.id} [{e(p.strategy)}] {e(p.symbol)} {p.long_ex}→{p.short_ex} · {e(p.close_reason)} · "
+                         f"{(p.closed_at - p.opened_at) / 3600:.1f} ч\n   {_nets(sm.scenarios, nets)}")
     if not (sm.open or sm.recent):
         lines.append("Пока сделок нет: бот откроет виртуальную связку, когда появится сигнал.")
     return "\n".join(lines)
@@ -119,7 +127,7 @@ def format_paper_summary(sm) -> str:
 
 def format_paper_event(ev) -> str:
     p = ev.position
-    head = f"📝 Paper #{p.id} {e(p.symbol)}: лонг {p.long_ex} / шорт {p.short_ex}, ${p.notional:,.0f}"
+    head = f"📝 Paper #{p.id} [{e(p.strategy)}] {e(p.symbol)}: лонг {p.long_ex} / шорт {p.short_ex}, ${p.notional:,.0f}"
     if ev.kind == "open":
         return f"{head} — открыта (спред {p.spread_apr0:.0%} APR)"
     hours = ((p.closed_at or p.opened_at) - p.opened_at) / 3600
@@ -225,12 +233,17 @@ class FundingBot:
                            parse_mode="HTML")
 
         @self.dp.message(Command("paper"))
-        async def paper(m: Message):
+        async def paper(m: Message, command: CommandObject):
             if not self.paper_cfg:
                 await m.answer("Paper-торговля выключена (paper.enabled в config.yaml)")
                 return
+            names = [n for n, _ in self.paper_cfg.strategies]
+            arg = (command.args or "").strip() or None
+            if arg and arg not in names:
+                await m.answer("Стратегии: " + ", ".join(e(n) for n in names) + "\nИспользование: /paper или /paper имя_стратегии")
+                return
             await m.answer(format_paper_summary(
-                paper_engine.summarize(self.db, self.params, self.paper_cfg, time.time())))
+                paper_engine.summarize(self.db, self.params, self.paper_cfg, time.time(), strategy=arg)))
 
         @self.dp.message(Command("threshold"))
         async def threshold(m: Message, command: CommandObject):

@@ -142,3 +142,40 @@ def test_html_safe_paper_texts():
     sm = PaperSummary(1000, 0, ("base",), (), 1, {"base": (1.0, 1)}, ((pos, {"base": 1.0}),))
     tags = set(re.findall(r"</?([a-zA-Z]+)", format_paper_summary(sm)))
     assert tags <= {"b"}
+
+
+async def test_strategies_trade_independently():
+    from core.paper_engine import summarize
+    from telegram.bot import format_paper_summary
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)          # спред 45%, окупаемость ≈1,4 дня, истории 2 ч
+    cfg = PaperConfig(capital_usd=1000, max_positions=2, strategies=(
+        ("baseline", {}), ("payback_1d", {"max_payback_days": 1.0}), ("persist_6h", {"min_persist_hours": 6.0}),
+        ("loose", {"min_persist_hours": 1.0, "max_payback_days": 5.0})))
+    p1 = ScanParams(min_persist_hours=1, poll_interval_sec=60, max_payback_days=3.0, fees={"a": 0.0004, "b": 0.0004})
+    ev = step(db, p1, cfg, NOW)
+    opened = sorted(e.position.strategy for e in ev if e.kind == "open")
+    assert opened == ["baseline", "loose"]                 # payback_1d и persist_6h фильтры не прошли
+    assert step(db, p1, cfg, NOW + 60) == []               # у каждой стратегии монета уже занята
+    sm = summarize(db, p1, cfg, NOW + 60)
+    assert set(sm.by_strategy) == {"baseline", "payback_1d", "persist_6h", "loose"}
+    assert sm.by_strategy["baseline"].open == 1 and sm.by_strategy["payback_1d"].open == 0
+    one = summarize(db, p1, cfg, NOW + 60, strategy="loose")
+    assert len(one.open) == 1 and one.capital == 1000 and one.open[0][0].strategy == "loose"
+    text = format_paper_summary(sm)
+    assert "сравнение стратегий" in text and "payback_1d" in text and "[baseline]" in text
+    assert "стратегия loose" in format_paper_summary(one)
+
+
+async def test_each_strategy_has_own_capital():
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    cfg = PaperConfig(capital_usd=1000, max_positions=1, strategies=(("s1", {}), ("s2", {})))
+    ev = step(db, P, cfg, NOW)
+    assert sorted((e.position.strategy, e.position.notional) for e in ev) == [("s1", 1000), ("s2", 1000)]
+
+
+def test_unknown_strategy_param_rejected():
+    from core.paper_engine import variant_params
+    with pytest.raises(ValueError):
+        variant_params(P, {"max_paybak_days": 1})

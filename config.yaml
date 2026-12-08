@@ -55,6 +55,13 @@ paper:
   reopen_cooldown_hours: 3    # не открывать монету повторно сразу после закрытия
   max_hold_days: 14
   # сценарии исполнения: одни и те же сделки оцениваются по всем сразу
+  # стратегии сравниваются на одних и тех же данных; у каждой свой капитал и свои позиции.
+  # Переопределять можно любые поля ScanParams (core/scanner.py): max_payback_days, min_persist_hours,
+  # entry_threshold_apr, exit_threshold_apr, exit_persist_hours, hold_days, notional_usd и др.
+  strategies:
+    baseline: {}                          # как основной бот
+    payback_1d: {max_payback_days: 1.0}   # окупаемость издержек не дольше суток
+    persist_6h: {min_persist_hours: 6.0}  # спред держится не меньше 6 часов
   scenarios:
     base:   {slip_mult: 1.0, extra_slip_bps: 0,  fee_mult: 1.0, funding_haircut: 0.0}
     stress: {slip_mult: 2.0, extra_slip_bps: 5,  fee_mult: 1.5, funding_haircut: 0.2}

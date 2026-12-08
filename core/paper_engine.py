@@ -18,6 +18,8 @@ class PaperConfig:
     reopen_cooldown_hours: float = 3.0  # не открывать монету повторно сразу после закрытия
     max_hold_days: float = 14.0
     scenarios: tuple = DEFAULT_SCENARIOS
+    # стратегии: (имя, переопределения ScanParams); у каждой свой капитал и свои позиции, данные общие
+    strategies: tuple = (("baseline", {}),)
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,14 @@ class PaperEvent:
     reason: str | None = None
     results: tuple[Result, ...] = ()
     thin_exit: bool = False             # стакан на выходе не вмещал объём (подставлено консервативное проскальзывание)
+
+
+def variant_params(base: ScanParams, overrides: dict) -> ScanParams:
+    """Параметры стратегии = основные + её переопределения; неизвестный ключ — ошибка конфигурации."""
+    unknown = set(overrides) - {f.name for f in dataclasses.fields(ScanParams)}
+    if unknown:
+        raise ValueError(f"неизвестные параметры стратегии: {sorted(unknown)}")
+    return dataclasses.replace(base, **overrides)
 
 
 def exit_reason(db: Database, p: PaperPosition, params: ScanParams, cfg: PaperConfig, now: float) -> str | None:
@@ -40,7 +50,8 @@ def exit_reason(db: Database, p: PaperPosition, params: ScanParams, cfg: PaperCo
     return None
 
 
-def try_open(db: Database, opp: Opportunity, notional: float, params: ScanParams, now: float) -> PaperPosition | None:
+def try_open(db: Database, opp: Opportunity, notional: float, params: ScanParams, now: float,
+             strategy: str = "baseline") -> PaperPosition | None:
     """Вход по реальным стаканам: лонг покупает по asks, шорт продаёт по bids."""
     since = now - params.max_data_age_sec
     bl, bs = db.latest_orderbook(opp.symbol, opp.long_ex, since), db.latest_orderbook(opp.symbol, opp.short_ex, since)
@@ -52,7 +63,7 @@ def try_open(db: Database, opp: Opportunity, notional: float, params: ScanParams
         return None
     mid_l, mid_s = (bl[0][0][0] + bl[1][0][0]) / 2, (bs[0][0][0] + bs[1][0][0]) / 2
     qty = opp.quantity if (opp.quantity and abs(notional - opp.notional) < 1e-9) else notional / mid_l
-    pid = db.open_paper(opp.symbol, opp.long_ex, opp.short_ex, notional, qty, now, mid_l, mid_s, sb, ss, opp.spread_apr)
+    pid = db.open_paper(opp.symbol, opp.long_ex, opp.short_ex, notional, qty, now, mid_l, mid_s, sb, ss, opp.spread_apr, strategy)
     return PaperPosition.from_row(db.query(f"SELECT {db.PAPER_COLS} FROM paper_positions WHERE id=?", (pid,))[0])
 
 
@@ -69,21 +80,29 @@ def close_position(db: Database, p: PaperPosition, reason: str, params: ScanPara
 
 
 def step(db: Database, params: ScanParams, cfg: PaperConfig, now: float) -> list[PaperEvent]:
-    """Один шаг: закрыть то, что пора, затем открыть новые связки по лучшим сигналам (если есть место и капитал)."""
+    """Шаг для всех стратегий: у каждой свои параметры фильтров/выхода, свой капитал и свои позиции."""
     events: list[PaperEvent] = []
-    for row in db.paper_positions(closed=False):
+    for name, overrides in cfg.strategies:
+        events += _step_strategy(db, name, variant_params(params, overrides), cfg, now)
+    return events
+
+
+def _step_strategy(db: Database, strategy: str, params: ScanParams, cfg: PaperConfig, now: float) -> list[PaperEvent]:
+    """Закрыть то, что пора, затем открыть новые связки по лучшим сигналам (если есть место и капитал)."""
+    events: list[PaperEvent] = []
+    for row in db.paper_positions(closed=False, strategy=strategy):
         p = PaperPosition.from_row(row)
         reason = exit_reason(db, p, params, cfg, now)
         if reason:
             events.append(close_position(db, p, reason, params, cfg, now))
 
-    open_pos = [PaperPosition.from_row(r) for r in db.paper_positions(closed=False)]
+    open_pos = [PaperPosition.from_row(r) for r in db.paper_positions(closed=False, strategy=strategy)]
     if len(open_pos) >= cfg.max_positions:
         return events
     blocked = {p.symbol for p in open_pos}
     cooldown = cfg.reopen_cooldown_hours * 3600
-    blocked |= {PaperPosition.from_row(r).symbol for r in db.paper_positions(closed=True)
-                if now - PaperPosition.from_row(r).closed_at < cooldown}
+    closed = [PaperPosition.from_row(r) for r in db.paper_positions(closed=True, strategy=strategy)]
+    blocked |= {p.symbol for p in closed if now - p.closed_at < cooldown}
     free = cfg.capital_usd - sum(p.notional for p in open_pos)
     for best, _alts in group_by_symbol(scan(db, params, now)):
         if len(open_pos) >= cfg.max_positions:
@@ -91,12 +110,19 @@ def step(db: Database, params: ScanParams, cfg: PaperConfig, now: float) -> list
         n = min(best.notional, free)
         if best.symbol in blocked or n < max(params.min_notional_usd, best.min_notional):
             continue
-        p = try_open(db, best, n, params, now)
+        p = try_open(db, best, n, params, now, strategy)
         if p:
             events.append(PaperEvent("open", p))
             open_pos.append(p)
             free -= n
     return events
+
+
+@dataclass(frozen=True)
+class StrategyStats:
+    closed: int
+    open: int
+    totals: dict            # сценарий -> (сумма net, число сделок в плюсе)
 
 
 @dataclass(frozen=True)
@@ -108,21 +134,35 @@ class PaperSummary:
     closed_count: int
     totals: dict                                                            # сценарий -> (сумма net, число в плюсе)
     recent: tuple[tuple[PaperPosition, dict], ...]                         # последние закрытые: (позиция, {сценарий: net})
+    by_strategy: dict = None                                                # имя -> StrategyStats (по всем стратегиям)
+    strategy: str | None = None                                             # None — все
 
 
-def summarize(db: Database, params: ScanParams, cfg: PaperConfig, now: float, recent_n: int = 5) -> PaperSummary:
+def summarize(db: Database, params: ScanParams, cfg: PaperConfig, now: float, recent_n: int = 5,
+              strategy: str | None = None) -> PaperSummary:
     names = tuple(s.name for s in cfg.scenarios)
-    open_items = []
-    for row in db.paper_positions(closed=False):
-        p = PaperPosition.from_row(row)
-        q = quote_for_exit(db, p, now, params.max_data_age_sec)
-        open_items.append((p, tuple(evaluate_position(db, p, params, cfg.scenarios, now, q)), q is not None))
     by_pos: dict[int, dict[str, float]] = {}
     for pid, scen, _f, _fe, _pp, net in db.paper_results():
         by_pos.setdefault(pid, {})[scen] = net
-    closed = [PaperPosition.from_row(r) for r in db.paper_positions(closed=True)]
-    totals = {n: (sum(by_pos.get(p.id, {}).get(n, 0.0) for p in closed),
-                  sum(1 for p in closed if by_pos.get(p.id, {}).get(n, 0.0) > 0)) for n in names}
+
+    def totals_of(closed):
+        return {n: (sum(by_pos.get(p.id, {}).get(n, 0.0) for p in closed),
+                    sum(1 for p in closed if by_pos.get(p.id, {}).get(n, 0.0) > 0)) for n in names}
+
+    all_closed = [PaperPosition.from_row(r) for r in db.paper_positions(closed=True)]
+    all_open = [PaperPosition.from_row(r) for r in db.paper_positions(closed=False)]
+    strat_names = list(dict.fromkeys([n for n, _ in cfg.strategies] + [p.strategy for p in all_closed + all_open]))
+    by_strategy = {n: StrategyStats(sum(1 for p in all_closed if p.strategy == n),
+                                    sum(1 for p in all_open if p.strategy == n),
+                                    totals_of([p for p in all_closed if p.strategy == n])) for n in strat_names}
+
+    sel = lambda ps: [p for p in ps if strategy is None or p.strategy == strategy]
+    open_items = []
+    for p in sel(all_open):
+        q = quote_for_exit(db, p, now, params.max_data_age_sec)
+        open_items.append((p, tuple(evaluate_position(db, p, params, cfg.scenarios, now, q)), q is not None))
+    closed = sel(all_closed)
     recent = tuple((p, by_pos.get(p.id, {})) for p in closed[-recent_n:][::-1])
-    return PaperSummary(cfg.capital_usd, sum(p.notional for p, _r, _q in open_items), names, tuple(open_items),
-                        len(closed), totals, recent)
+    n_strat = 1 if strategy else max(len(cfg.strategies), 1)
+    return PaperSummary(cfg.capital_usd * n_strat, sum(p.notional for p, _r, _q in open_items), names, tuple(open_items),
+                        len(closed), totals_of(closed), recent, by_strategy, strategy)
