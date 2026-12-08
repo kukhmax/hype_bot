@@ -97,6 +97,33 @@ def _nets(sc_names, nets: dict) -> str:
     return " | ".join(f"{n} {nets.get(n, 0.0):+.2f}$" for n in sc_names)
 
 
+def _pct(x) -> str:
+    return "—" if x is None else f"{x:.0%}"
+
+
+def _parts_tuple(name: str, comp: tuple, net: float) -> str:
+    fund, fees, price = comp
+    return f"{name}: фандинг {fund:+.2f}$, комиссии {-fees:+.2f}$, цены {price:+.2f}$ = <b>{net:+.2f}$</b>"
+
+
+def _parts(r) -> str:
+    return _parts_tuple(r.scenario, (r.funding, r.fees, r.price_pnl), r.net)
+
+
+def split_message(text: str, limit: int = 4000) -> list[str]:
+    """Делит длинный текст по строкам под лимит Telegram (4096 символов)."""
+    parts, cur = [], ""
+    for line in text.split("\n"):
+        if cur and len(cur) + len(line) + 1 > limit:
+            parts.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    if cur:
+        parts.append(cur)
+    return parts
+
+
 def format_paper_summary(sm) -> str:
     title = f"стратегия {e(sm.strategy)}" if sm.strategy else "сравнение стратегий"
     lines = [f"📝 <b>Paper-торговля</b> — {title} (виртуальный капитал ${sm.capital:,.0f}, занято ${sm.used:,.0f})"]
@@ -111,17 +138,33 @@ def format_paper_summary(sm) -> str:
             f"  {n}: {sm.totals[n][0]:+.2f}$ · {sm.totals[n][1]}/{sm.closed_count}" for n in sm.scenarios))
     if sm.open:
         lines.append("<b>Открытые</b> (оценка, если закрыть сейчас):")
-        for p, results, has_book in sm.open:
-            note = "" if has_book else " (нет свежего стакана — цены входа)"
+        for item in sm.open:
+            p, results = item.position, item.results
+            note = "" if item.has_book else " (нет свежего стакана — цены входа)"
             lines.append(f"#{p.id} [{e(p.strategy)}] {e(p.symbol)} {p.long_ex}→{p.short_ex} ${p.notional:,.0f} · "
-                         f"{(time.time() - p.opened_at) / 3600:.1f} ч\n   {_nets(sm.scenarios, {r.scenario: r.net for r in results})}{note}")
+                         f"{(time.time() - p.opened_at) / 3600:.1f} ч")
+            if sm.strategy:      # подробный вид одной стратегии: спред и разбивка результата
+                lines.append(f"   спред: при входе {p.spread_apr0:.0%} → сейчас {_pct(item.spread_now)} → средний {_pct(item.spread_avg)}")
+                lines.append("   " + _parts(results[0]) + note)
+                if len(results) > 1:
+                    lines.append("   " + _nets(sm.scenarios[1:], {r.scenario: r.net for r in results[1:]}))
+            else:
+                lines.append(f"   {_nets(sm.scenarios, {r.scenario: r.net for r in results})}{note}")
     if sm.recent:
         lines.append("<b>Последние закрытые</b>:")
         for p, nets in sm.recent:
             lines.append(f"#{p.id} [{e(p.strategy)}] {e(p.symbol)} {p.long_ex}→{p.short_ex} · {e(p.close_reason)} · "
-                         f"{(p.closed_at - p.opened_at) / 3600:.1f} ч\n   {_nets(sm.scenarios, nets)}")
+                         f"{(p.closed_at - p.opened_at) / 3600:.1f} ч")
+            comp = (sm.components or {}).get(p.id, {}).get(sm.scenarios[0])
+            if sm.strategy and comp:
+                lines.append("   " + _parts_tuple(sm.scenarios[0], comp, nets.get(sm.scenarios[0], 0.0)))
+                lines.append("   " + _nets(sm.scenarios[1:], nets))
+            else:
+                lines.append(f"   {_nets(sm.scenarios, nets)}")
     if not (sm.open or sm.recent):
         lines.append("Пока сделок нет: бот откроет виртуальную связку, когда появится сигнал.")
+    if not sm.strategy:
+        lines.append("Подробно (спред и разбивка: фандинг/комиссии/цены): /paper имя_стратегии")
     return "\n".join(lines)
 
 
@@ -242,8 +285,10 @@ class FundingBot:
             if arg and arg not in names:
                 await m.answer("Стратегии: " + ", ".join(e(n) for n in names) + "\nИспользование: /paper или /paper имя_стратегии")
                 return
-            await m.answer(format_paper_summary(
-                paper_engine.summarize(self.db, self.params, self.paper_cfg, time.time(), strategy=arg)))
+            text = format_paper_summary(
+                paper_engine.summarize(self.db, self.params, self.paper_cfg, time.time(), strategy=arg))
+            for part in split_message(text):
+                await m.answer(part)
 
         @self.dp.message(Command("threshold"))
         async def threshold(m: Message, command: CommandObject):

@@ -179,3 +179,50 @@ def test_unknown_strategy_param_rejected():
     from core.paper_engine import variant_params
     with pytest.raises(ValueError):
         variant_params(P, {"max_paybak_days": 1})
+
+
+async def test_breakdown_for_open_and_closed_positions():
+    from core.paper_engine import summarize
+    from telegram.bot import format_paper_summary
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    cfg = PaperConfig(capital_usd=1000, max_positions=1, strategies=(("baseline", {}),))
+    step(db, P, cfg, NOW)
+    later = NOW + 3 * H
+    await feed(db, NOW + 60, later, 0.05, 0.35)               # спред просел с 45% до 30%
+    sm = summarize(db, P, cfg, later, strategy="baseline")
+    item = sm.open[0]
+    assert item.spread_now == pytest.approx(0.30, abs=1e-6)
+    assert item.spread_avg == pytest.approx(0.30, abs=0.02)   # фактический средний спред за время удержания
+    text = format_paper_summary(sm)
+    assert "спред: при входе 45% → сейчас 30% → средний 30%" in text
+    assert "фандинг +" in text and "комиссии -" in text and "цены" in text and "stress" in text
+    base = item.results[0]
+    assert base.funding > 0 and base.net == pytest.approx(base.funding + base.price_pnl - base.fees)
+    # закрытая позиция: разбивка берётся из сохранённых результатов
+    final = later + 6 * H
+    await feed(db, later + 60, final, 0.05, 0.08)
+    step(db, P, cfg, final)
+    sm2 = summarize(db, P, cfg, final, strategy="baseline")
+    assert sm2.closed_count == 1 and sm2.components[1]["base"][1] > 0
+    t2 = format_paper_summary(sm2)
+    assert "base: фандинг +" in t2 and "Последние закрытые" in t2
+
+
+async def test_overview_stays_compact_and_points_to_detail():
+    from core.paper_engine import summarize
+    from telegram.bot import format_paper_summary
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    cfg = PaperConfig(capital_usd=1000, strategies=(("baseline", {}),))
+    step(db, P, cfg, NOW)
+    text = format_paper_summary(summarize(db, P, cfg, NOW + 60))
+    assert "спред: при входе" not in text and "/paper имя_стратегии" in text
+
+
+def test_split_message_respects_limit():
+    from telegram.bot import split_message
+    text = "\n".join(f"строка {i} " + "x" * 90 for i in range(200))
+    parts = split_message(text, 1000)
+    assert all(len(p) <= 1000 for p in parts) and "\n".join(parts) == text and len(parts) > 10
+    assert split_message("коротко") == ["коротко"]

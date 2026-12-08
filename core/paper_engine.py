@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from core.alerts import check_liquidation, check_spread_alerts
 from core.costs import slippage_pct
+from core.pnl import SECONDS_PER_YEAR, accrued_funding
 from core.paper import (DEFAULT_SCENARIOS, PaperPosition, Result, evaluate_position, quote_for_exit)
 from core.scanner import Opportunity, ScanParams, group_by_symbol, scan
 from storage.db import Database
@@ -125,25 +127,36 @@ class StrategyStats:
     totals: dict            # сценарий -> (сумма net, число сделок в плюсе)
 
 
+class OpenItem(NamedTuple):
+    position: PaperPosition
+    results: tuple[Result, ...]        # оценка «если закрыть сейчас» по сценариям (с разбивкой на компоненты)
+    has_book: bool                     # был ли свежий стакан для оценки выхода
+    spread_now: float | None           # текущий спред связки, APR (доли)
+    spread_avg: float | None           # средний фактический спред с момента открытия, APR
+
+
 @dataclass(frozen=True)
 class PaperSummary:
     capital: float
     used: float
     scenarios: tuple[str, ...]
-    open: tuple[tuple[PaperPosition, tuple[Result, ...], bool], ...]       # (позиция, оценка «если закрыть сейчас», есть ли свежий стакан)
+    open: tuple[OpenItem, ...]
     closed_count: int
     totals: dict                                                            # сценарий -> (сумма net, число в плюсе)
     recent: tuple[tuple[PaperPosition, dict], ...]                         # последние закрытые: (позиция, {сценарий: net})
     by_strategy: dict = None                                                # имя -> StrategyStats (по всем стратегиям)
     strategy: str | None = None                                             # None — все
+    components: dict = None                                                 # id закрытой позиции -> {сценарий: (фандинг, комиссии, цены)}
 
 
 def summarize(db: Database, params: ScanParams, cfg: PaperConfig, now: float, recent_n: int = 5,
               strategy: str | None = None) -> PaperSummary:
     names = tuple(s.name for s in cfg.scenarios)
     by_pos: dict[int, dict[str, float]] = {}
-    for pid, scen, _f, _fe, _pp, net in db.paper_results():
+    comps: dict[int, dict[str, tuple[float, float, float]]] = {}
+    for pid, scen, fund, fees, price, net in db.paper_results():
         by_pos.setdefault(pid, {})[scen] = net
+        comps.setdefault(pid, {})[scen] = (fund, fees, price)
 
     def totals_of(closed):
         return {n: (sum(by_pos.get(p.id, {}).get(n, 0.0) for p in closed),
@@ -160,9 +173,14 @@ def summarize(db: Database, params: ScanParams, cfg: PaperConfig, now: float, re
     open_items = []
     for p in sel(all_open):
         q = quote_for_exit(db, p, now, params.max_data_age_sec)
-        open_items.append((p, tuple(evaluate_position(db, p, params, cfg.scenarios, now, q)), q is not None))
+        raw = accrued_funding(db, p.as_position(), now, 3 * params.poll_interval_sec)
+        hours = (now - p.opened_at) / 3600
+        avg = raw / (p.notional * hours / 8760) if hours > 0.05 else None
+        hist = db.pair_history(p.symbol, p.long_ex, p.short_ex, now - params.max_data_age_sec)
+        open_items.append(OpenItem(p, tuple(evaluate_position(db, p, params, cfg.scenarios, now, q)), q is not None,
+                                   hist[-1][1] if hist else None, avg))
     closed = sel(all_closed)
     recent = tuple((p, by_pos.get(p.id, {})) for p in closed[-recent_n:][::-1])
     n_strat = 1 if strategy else max(len(cfg.strategies), 1)
-    return PaperSummary(cfg.capital_usd * n_strat, sum(p.notional for p, _r, _q in open_items), names, tuple(open_items),
-                        len(closed), totals_of(closed), recent, by_strategy, strategy)
+    return PaperSummary(cfg.capital_usd * n_strat, sum(i.position.notional for i in open_items), names, tuple(open_items),
+                        len(closed), totals_of(closed), recent, by_strategy, strategy, comps)
