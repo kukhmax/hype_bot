@@ -93,21 +93,146 @@ def signal_keyboard(o: Opportunity) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=[row]) if row else None
 
 
-def _nets(sc_names, nets: dict) -> str:
-    return " | ".join(f"{n} {nets.get(n, 0.0):+.2f}$" for n in sc_names)
+SCENARIO_RU = {"base": "обычный", "stress": "жёсткий", "worst": "худший"}
+REASON_RU = {
+    "flipped": "спред стал отрицательным (дольше часа) — связка начала терять деньги",
+    "low_spread": "спред упал ниже порога выхода — зарабатывать почти нечем",
+    "liquidation_лонг": "лонг-нога близка к ликвидации",
+    "liquidation_шорт": "шорт-нога близка к ликвидации",
+    "max_hold": "истёк предельный срок удержания",
+}
+MIN_TRADES_FOR_CONCLUSION = 20
+
+
+def money(x: float) -> str:
+    """+$6.54 / −$5.82 (настоящий минус, чтобы знак не терялся)."""
+    return f"{'+' if x >= 0 else '−'}${abs(x):.2f}"
+
+
+def dot(x: float) -> str:
+    return "⚪" if abs(x) < 0.005 else ("🟢" if x > 0 else "🔴")
+
+
+def fmt_hours(h: float) -> str:
+    return f"{int(h // 24)} д {int(h % 24)} ч" if h >= 24 else f"{h:.1f} ч"
+
+
+def scen(name: str) -> str:
+    return SCENARIO_RU.get(name, name)
+
+
+def _nets_ru(names, nets: dict) -> str:
+    return " · ".join(f"{money(nets.get(n, 0.0))} ({scen(n)})" for n in names)
+
+
+def _trend(entry: float, now: float | None) -> str:
+    if now is None:
+        return ""
+    if now < 0:
+        return " — стал отрицательным ⚠️"
+    if now < 0.15:
+        return " — почти исчез"
+    if now < 0.5 * entry:
+        return " — сильно упал"
+    return " — держится"
+
+
+def _cost_sentence(funding: float, fees: float, price: float, net: float) -> str:
+    return (f"фандинг {money(funding)}, комиссии {money(-fees)}, "
+            f"разница цен и проскальзывание {money(price)} → итого <b>{money(net)}</b>")
+
+
+def _strategy_title(name: str, overrides: dict | None) -> str:
+    if not overrides:
+        return f"<b>{e(name)}</b> (как основной бот)"
+    return f"<b>{e(name)}</b> ({e(', '.join(f'{k}={v}' for k, v in overrides.items()))})"
+
+
+def format_paper_summary(sm) -> str:
+    names = sm.scenarios
+    first = names[0] if names else "base"
+    lines = [f"📝 <b>Виртуальная торговля</b> — {'стратегия ' + e(sm.strategy) if sm.strategy else 'сравнение стратегий'}",
+             f"Деньги не настоящие: у каждой стратегии свой капитал ${sm.capital / (1 if sm.strategy else max(len(sm.by_strategy or {}), 1)):,.0f}; "
+             f"сейчас в сделках ${sm.used:,.0f}."]
+    ov = sm.overrides or {}
+    if not sm.strategy and sm.by_strategy:
+        lines.append("")
+        for name, st in sm.by_strategy.items():
+            head = f"{_strategy_title(name, ov.get(name))} — закрыто {st.closed}"
+            if st.closed:
+                head += f" (в плюсе {st.totals[first][1]}), открыто {st.open}"
+                total = st.totals[first][0]
+                lines.append(f"{head}\n  {dot(total)} итог по закрытым: {_nets_ru(names, {n: v[0] for n, v in st.totals.items()})}")
+            else:
+                lines.append(f"{head}, открыто {st.open}\n  закрытых сделок пока нет")
+    elif sm.closed_count:
+        total = sm.totals[first][0]
+        lines.append(f"Закрыто {sm.closed_count} (в плюсе {sm.totals[first][1]}), открыто {len(sm.open)}.\n"
+                     f"{dot(total)} Итог по закрытым: {_nets_ru(names, {n: v[0] for n, v in sm.totals.items()})}")
+    now = time.time()
+    if sm.open:
+        lines.append("\n<b>Открытые сейчас</b> (цифры — если закрыть прямо сейчас)")
+        for item in sm.open:
+            p, res = item.position, item.results
+            base = res[0]
+            lines.append(f"{dot(base.net)} #{p.id} [{e(p.strategy)}] <b>{e(p.symbol)}</b>: лонг {p.long_ex}, шорт {p.short_ex}, "
+                         f"${p.notional:,.0f}, открыта {fmt_hours((now - p.opened_at) / 3600)} назад")
+            if sm.strategy:
+                lines.append(f"   Спред (разница фандинга): при входе {p.spread_apr0:.0%} → сейчас {_pct(item.spread_now)}"
+                             f" (в среднем за время {_pct(item.spread_avg)}){_trend(p.spread_apr0, item.spread_now)}")
+                lines.append("   Если закрыть: " + _cost_sentence(base.funding, base.fees, base.price_pnl, base.net))
+                if len(res) > 1:
+                    lines.append("   При худшем исполнении: " + _nets_ru(names[1:], {r.scenario: r.net for r in res[1:]}))
+            else:
+                lines.append("   " + _nets_ru(names, {r.scenario: r.net for r in res}))
+            if not item.has_book:
+                lines.append("   (нет свежего стакана — оценка по ценам входа)")
+    if sm.recent:
+        lines.append("\n<b>Последние закрытые</b>")
+        for p, nets in sm.recent:
+            net = nets.get(first, 0.0)
+            lines.append(f"{dot(net)} #{p.id} [{e(p.strategy)}] <b>{e(p.symbol)}</b>: лонг {p.long_ex}, шорт {p.short_ex}, "
+                         f"держалась {fmt_hours((p.closed_at - p.opened_at) / 3600)}")
+            lines.append(f"   Почему закрыта: {e(REASON_RU.get(p.close_reason, p.close_reason))}")
+            comp = (sm.components or {}).get(p.id, {}).get(first)
+            if sm.strategy and comp:
+                lines.append("   " + _cost_sentence(*comp, net))
+                lines.append("   При худшем исполнении: " + _nets_ru(names[1:], nets))
+            else:
+                lines.append("   Итог: " + _nets_ru(names, nets))
+    if not (sm.open or sm.recent):
+        lines.append("\nСделок пока нет: бот откроет виртуальную связку, когда появится сигнал.")
+    lines.append("")
+    if sm.closed_count < MIN_TRADES_FOR_CONCLUSION:
+        lines.append(f"Закрытых сделок {'у стратегии' if sm.strategy else 'всего'}: {sm.closed_count}. "
+                     f"Выводы делать рано — нужно хотя бы {MIN_TRADES_FOR_CONCLUSION}–30.")
+    lines.append("«Обычный» — расчёт по реальным стаканам; «жёсткий» и «худший» — те же сделки при худшем исполнении "
+                 "(больше проскальзывание и комиссии, меньше фандинга).")
+    if not sm.strategy:
+        lines.append("Подробности по стратегии: /paper имя_стратегии")
+    return "\n".join(lines)
+
+
+def format_paper_event(ev) -> str:
+    p = ev.position
+    where = f"#{p.id} [{e(p.strategy)}] <b>{e(p.symbol)}</b>: лонг {p.long_ex}, шорт {p.short_ex}, ${p.notional:,.0f}"
+    if ev.kind == "open":
+        return f"📝 Открыта виртуальная связка {where}\nСпред при входе: {p.spread_apr0:.0%} годовых"
+    res = {r.scenario: r for r in ev.results}
+    base = ev.results[0]
+    hours = ((p.closed_at or p.opened_at) - p.opened_at) / 3600
+    text = (f"{dot(base.net)} Закрыта виртуальная связка {where}\n"
+            f"Держалась {fmt_hours(hours)}. Причина: {e(REASON_RU.get(ev.reason, ev.reason))}\n"
+            f"Итог ({scen(base.scenario)}): " + _cost_sentence(base.funding, base.fees, base.price_pnl, base.net))
+    if len(ev.results) > 1:
+        text += "\nПри худшем исполнении: " + _nets_ru([r.scenario for r in ev.results[1:]], {n: r.net for n, r in res.items()})
+    if ev.thin_exit:
+        text += "\n⚠️ Стакан на выходе был тонким — выход оценён с проскальзыванием 2%."
+    return text
 
 
 def _pct(x) -> str:
     return "—" if x is None else f"{x:.0%}"
-
-
-def _parts_tuple(name: str, comp: tuple, net: float) -> str:
-    fund, fees, price = comp
-    return f"{name}: фандинг {fund:+.2f}$, комиссии {-fees:+.2f}$, цены {price:+.2f}$ = <b>{net:+.2f}$</b>"
-
-
-def _parts(r) -> str:
-    return _parts_tuple(r.scenario, (r.funding, r.fees, r.price_pnl), r.net)
 
 
 def split_message(text: str, limit: int = 4000) -> list[str]:
@@ -122,61 +247,6 @@ def split_message(text: str, limit: int = 4000) -> list[str]:
     if cur:
         parts.append(cur)
     return parts
-
-
-def format_paper_summary(sm) -> str:
-    title = f"стратегия {e(sm.strategy)}" if sm.strategy else "сравнение стратегий"
-    lines = [f"📝 <b>Paper-торговля</b> — {title} (виртуальный капитал ${sm.capital:,.0f}, занято ${sm.used:,.0f})"]
-    if not sm.strategy and sm.by_strategy:
-        for name, st in sm.by_strategy.items():
-            nets = {n: v[0] for n, v in st.totals.items()}
-            wins = st.totals[sm.scenarios[0]][1] if sm.scenarios else 0
-            lines.append(f"<b>{e(name)}</b>: закрыто {st.closed} (в плюсе по {sm.scenarios[0]}: {wins}), открыто {st.open}\n"
-                         f"   итог: {_nets(sm.scenarios, nets)}")
-    elif sm.closed_count:
-        lines.append(f"Закрыто: {sm.closed_count}, открыто: {len(sm.open)}\nИтог по закрытым (сумма · в плюсе):\n" + "\n".join(
-            f"  {n}: {sm.totals[n][0]:+.2f}$ · {sm.totals[n][1]}/{sm.closed_count}" for n in sm.scenarios))
-    if sm.open:
-        lines.append("<b>Открытые</b> (оценка, если закрыть сейчас):")
-        for item in sm.open:
-            p, results = item.position, item.results
-            note = "" if item.has_book else " (нет свежего стакана — цены входа)"
-            lines.append(f"#{p.id} [{e(p.strategy)}] {e(p.symbol)} {p.long_ex}→{p.short_ex} ${p.notional:,.0f} · "
-                         f"{(time.time() - p.opened_at) / 3600:.1f} ч")
-            if sm.strategy:      # подробный вид одной стратегии: спред и разбивка результата
-                lines.append(f"   спред: при входе {p.spread_apr0:.0%} → сейчас {_pct(item.spread_now)} → средний {_pct(item.spread_avg)}")
-                lines.append("   " + _parts(results[0]) + note)
-                if len(results) > 1:
-                    lines.append("   " + _nets(sm.scenarios[1:], {r.scenario: r.net for r in results[1:]}))
-            else:
-                lines.append(f"   {_nets(sm.scenarios, {r.scenario: r.net for r in results})}{note}")
-    if sm.recent:
-        lines.append("<b>Последние закрытые</b>:")
-        for p, nets in sm.recent:
-            lines.append(f"#{p.id} [{e(p.strategy)}] {e(p.symbol)} {p.long_ex}→{p.short_ex} · {e(p.close_reason)} · "
-                         f"{(p.closed_at - p.opened_at) / 3600:.1f} ч")
-            comp = (sm.components or {}).get(p.id, {}).get(sm.scenarios[0])
-            if sm.strategy and comp:
-                lines.append("   " + _parts_tuple(sm.scenarios[0], comp, nets.get(sm.scenarios[0], 0.0)))
-                lines.append("   " + _nets(sm.scenarios[1:], nets))
-            else:
-                lines.append(f"   {_nets(sm.scenarios, nets)}")
-    if not (sm.open or sm.recent):
-        lines.append("Пока сделок нет: бот откроет виртуальную связку, когда появится сигнал.")
-    if not sm.strategy:
-        lines.append("Подробно (спред и разбивка: фандинг/комиссии/цены): /paper имя_стратегии")
-    return "\n".join(lines)
-
-
-def format_paper_event(ev) -> str:
-    p = ev.position
-    head = f"📝 Paper #{p.id} [{e(p.strategy)}] {e(p.symbol)}: лонг {p.long_ex} / шорт {p.short_ex}, ${p.notional:,.0f}"
-    if ev.kind == "open":
-        return f"{head} — открыта (спред {p.spread_apr0:.0%} APR)"
-    hours = ((p.closed_at or p.opened_at) - p.opened_at) / 3600
-    res = " | ".join(f"{r.scenario} {r.net:+.2f}$" for r in ev.results)
-    thin = "\n⚠️ стакан на выходе тонкий — выход оценён с проскальзыванием 2%" if ev.thin_exit else ""
-    return f"{head} — закрыта: {e(ev.reason)}, {hours:.1f} ч\n{res}{thin}"
 
 
 class FundingBot:

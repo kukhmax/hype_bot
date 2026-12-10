@@ -147,6 +147,7 @@ class PaperSummary:
     by_strategy: dict = None                                                # имя -> StrategyStats (по всем стратегиям)
     strategy: str | None = None                                             # None — все
     components: dict = None                                                 # id закрытой позиции -> {сценарий: (фандинг, комиссии, цены)}
+    overrides: dict = None                                                  # имя стратегии -> её переопределения параметров
 
 
 def summarize(db: Database, params: ScanParams, cfg: PaperConfig, now: float, recent_n: int = 5,
@@ -183,4 +184,4 @@ def summarize(db: Database, params: ScanParams, cfg: PaperConfig, now: float, re
     recent = tuple((p, by_pos.get(p.id, {})) for p in closed[-recent_n:][::-1])
     n_strat = 1 if strategy else max(len(cfg.strategies), 1)
     return PaperSummary(cfg.capital_usd * n_strat, sum(i.position.notional for i in open_items), names, tuple(open_items),
-                        len(closed), totals_of(closed), recent, by_strategy, strategy, comps)
+                        len(closed), totals_of(closed), recent, by_strategy, strategy, comps, dict(cfg.strategies))

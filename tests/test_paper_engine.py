@@ -120,11 +120,11 @@ async def test_summary_and_telegram_text():
     sm = summarize(db, P, CFG, NOW + 60)
     assert sm.closed_count == 0 and len(sm.open) == 1 and sm.used == 1000
     text = format_paper_summary(sm)
-    assert "Открытые" in text and "base" in text and "worst" in text
+    assert "Открытые сейчас" in text and "обычный" in text and "худший" in text
     later = NOW + 5 * H
     await feed(db, NOW + 60, later, 0.05, 0.08)
     closed_ev = step(db, P, CFG, later)[0]
-    assert "закрыта" in format_paper_event(closed_ev) and "low_spread" in format_paper_event(closed_ev)
+    assert "Закрыта" in format_paper_event(closed_ev) and "спред упал ниже порога" in format_paper_event(closed_ev)
     sm2 = summarize(db, P, CFG, later)
     assert sm2.closed_count == 1 and not sm2.open and sm2.used == 0
     total_base = sm2.totals["base"][0]
@@ -163,7 +163,7 @@ async def test_strategies_trade_independently():
     one = summarize(db, p1, cfg, NOW + 60, strategy="loose")
     assert len(one.open) == 1 and one.capital == 1000 and one.open[0][0].strategy == "loose"
     text = format_paper_summary(sm)
-    assert "сравнение стратегий" in text and "payback_1d" in text and "[baseline]" in text
+    assert "сравнение стратегий" in text and "payback_1d" in text
     assert "стратегия loose" in format_paper_summary(one)
 
 
@@ -195,8 +195,8 @@ async def test_breakdown_for_open_and_closed_positions():
     assert item.spread_now == pytest.approx(0.30, abs=1e-6)
     assert item.spread_avg == pytest.approx(0.30, abs=0.02)   # фактический средний спред за время удержания
     text = format_paper_summary(sm)
-    assert "спред: при входе 45% → сейчас 30% → средний 30%" in text
-    assert "фандинг +" in text and "комиссии -" in text and "цены" in text and "stress" in text
+    assert "при входе 45% → сейчас 30% (в среднем за время 30%)" in text
+    assert "фандинг +" in text and "комиссии −" in text and "разница цен" in text and "жёсткий" in text
     base = item.results[0]
     assert base.funding > 0 and base.net == pytest.approx(base.funding + base.price_pnl - base.fees)
     # закрытая позиция: разбивка берётся из сохранённых результатов
@@ -206,7 +206,7 @@ async def test_breakdown_for_open_and_closed_positions():
     sm2 = summarize(db, P, cfg, final, strategy="baseline")
     assert sm2.closed_count == 1 and sm2.components[1]["base"][1] > 0
     t2 = format_paper_summary(sm2)
-    assert "base: фандинг +" in t2 and "Последние закрытые" in t2
+    assert "фандинг +" in t2 and "Последние закрытые" in t2 and "Почему закрыта" in t2
 
 
 async def test_overview_stays_compact_and_points_to_detail():
@@ -217,7 +217,7 @@ async def test_overview_stays_compact_and_points_to_detail():
     cfg = PaperConfig(capital_usd=1000, strategies=(("baseline", {}),))
     step(db, P, cfg, NOW)
     text = format_paper_summary(summarize(db, P, cfg, NOW + 60))
-    assert "спред: при входе" not in text and "/paper имя_стратегии" in text
+    assert "при входе" not in text and "/paper имя_стратегии" in text
 
 
 def test_split_message_respects_limit():
