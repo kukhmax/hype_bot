@@ -27,6 +27,7 @@ class ScanParams:
     exit_persist_hours: float = 3.0     # ...столько часов подряд -> алерт на выход
     flip_persist_hours: float = 1.0     # спред < 0 столько часов подряд -> алерт «связка теряет деньги»
     alert_cooldown_hours: float = 6.0
+    require_exchange: str | None = None  # торговать только связки, в которых участвует эта биржа (напр. lighter: нулевые комиссии)
     switch_gain_ratio: float = 2.0      # перекладка оправдана, если выигрыш за горизонт ≥ ratio × издержки
     maintenance_margin: float = 0.01    # консервативная оценка поддерживающей маржи
     liq_warn_fraction: float = 0.7      # алерт, когда цена прошла эту долю пути до ликвидации ноги
@@ -205,6 +206,8 @@ def scan(db: Database, p: ScanParams, now: float | None = None) -> list[Opportun
     limits = db.market_limits(now - LIMITS_MAX_AGE_SEC)
     for sym, by_ex in rates.items():
         for long_ex, short_ex in permutations(by_ex, 2):
+            if p.require_exchange and p.require_exchange not in (long_ex, short_ex):
+                continue
             spread = by_ex[short_ex] - by_ex[long_ex]
             op = evaluate(db, sym, long_ex, short_ex, spread, now, p, limits)
             if op:

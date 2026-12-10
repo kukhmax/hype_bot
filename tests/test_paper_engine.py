@@ -226,3 +226,33 @@ def test_split_message_respects_limit():
     parts = split_message(text, 1000)
     assert all(len(p) <= 1000 for p in parts) and "\n".join(parts) == text and len(parts) > 10
     assert split_message("коротко") == ["коротко"]
+
+
+async def test_require_exchange_and_fast_exit_strategies():
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)                # пара a/b — без lighter
+    cfg = PaperConfig(capital_usd=1000, max_positions=1, strategies=(
+        ("baseline", {}), ("lighter_only", {"require_exchange": "lighter"}), ("on_a", {"require_exchange": "a"})))
+    opened = sorted(e.position.strategy for e in step(db, P, cfg, NOW) if e.kind == "open")
+    assert opened == ["baseline", "on_a"]                        # lighter_only: в связке нет lighter — не торгует
+
+
+async def test_fast_exit_closes_earlier_than_baseline():
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    cfg = PaperConfig(capital_usd=1000, max_positions=1, strategies=(
+        ("baseline", {}), ("fast_exit", {"exit_threshold_apr": 0.30, "exit_persist_hours": 1.0})))
+    step(db, P, cfg, NOW)
+    later = NOW + 2 * H
+    await feed(db, NOW + 60, later, 0.05, 0.20)                   # спред упал до 15%: ниже 30%, но выше 10%
+    ev = step(db, P, cfg, later)
+    assert [(e.kind, e.position.strategy, e.reason) for e in ev] == [("close", "fast_exit", "low_spread")]
+    assert len(db.paper_positions(closed=False, strategy="baseline")) == 1    # baseline держит
+
+
+def test_config_strategies_are_valid():
+    import yaml
+    import main
+    cfg = yaml.safe_load(open("config.yaml"))
+    names = [n for n, _ in main.make_paper_config(cfg).strategies]
+    assert {"baseline", "fast_exit", "lighter_only"} <= set(names)

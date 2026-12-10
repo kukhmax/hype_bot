@@ -62,6 +62,8 @@ paper:
     baseline: {}                          # как основной бот
     payback_1d: {max_payback_days: 1.0}   # окупаемость издержек не дольше суток
     persist_6h: {min_persist_hours: 6.0}  # спред держится не меньше 6 часов
+    fast_exit: {exit_threshold_apr: 0.30, exit_persist_hours: 1.0}   # выходить рано: спред ниже 30% час подряд
+    lighter_only: {require_exchange: lighter}                         # только связки с Lighter (нулевые комиссии)
   scenarios:
     base:   {slip_mult: 1.0, extra_slip_bps: 0,  fee_mult: 1.0, funding_haircut: 0.0}
     stress: {slip_mult: 2.0, extra_slip_bps: 5,  fee_mult: 1.5, funding_haircut: 0.2}
