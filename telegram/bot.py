@@ -143,7 +143,9 @@ def _cost_sentence(funding: float, fees: float, price: float, net: float) -> str
             f"разница цен и проскальзывание {money(price)} → итого <b>{money(net)}</b>")
 
 
-def _strategy_title(name: str, overrides: dict | None) -> str:
+def _strategy_title(name: str, overrides: dict | None, active: bool = True) -> str:
+    if not active:
+        return f"<b>{e(name)}</b> (снята с торговли, история сохранена)"
     if not overrides:
         return f"<b>{e(name)}</b> (как основной бот)"
     return f"<b>{e(name)}</b> ({e(', '.join(f'{k}={v}' for k, v in overrides.items()))})"
@@ -154,13 +156,13 @@ def format_paper_summary(sm) -> str:
     first = names[0] if names else "base"
     lines = [f"📝 <b>Виртуальная торговля</b> — {'стратегия ' + e(sm.strategy) if sm.strategy else 'сравнение стратегий'}",
              f"Деньги не настоящие: у {'стратегии' if sm.strategy else 'каждой стратегии'} свой капитал "
-             f"${sm.capital / (1 if sm.strategy else max(len(sm.by_strategy or {}), 1)):,.0f}; "
+             f"${sm.capital / (1 if sm.strategy else max(len(sm.overrides or {}), 1)):,.0f}; "
              f"сейчас в сделках {'' if sm.strategy else 'у всех вместе '}${sm.used:,.0f}."]
     ov = sm.overrides or {}
     if not sm.strategy and sm.by_strategy:
         lines.append("")
         for name, st in sm.by_strategy.items():
-            head = f"{_strategy_title(name, ov.get(name))} — закрыто {st.closed}"
+            head = f"{_strategy_title(name, ov.get(name), name in ov)} — закрыто {st.closed}"
             if st.closed:
                 head += f" (в плюсе {st.totals[first][1]}), открыто {st.open}"
                 total = st.totals[first][0]
