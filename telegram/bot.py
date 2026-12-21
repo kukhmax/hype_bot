@@ -100,6 +100,7 @@ REASON_RU = {
     "liquidation_лонг": "лонг-нога близка к ликвидации",
     "liquidation_шорт": "шорт-нога близка к ликвидации",
     "max_hold": "истёк предельный срок удержания",
+    "strategy_removed": "стратегию убрали из конфига — позиция закрыта по текущим ценам",
 }
 MIN_TRADES_FOR_CONCLUSION = 20
 
@@ -152,8 +153,9 @@ def format_paper_summary(sm) -> str:
     names = sm.scenarios
     first = names[0] if names else "base"
     lines = [f"📝 <b>Виртуальная торговля</b> — {'стратегия ' + e(sm.strategy) if sm.strategy else 'сравнение стратегий'}",
-             f"Деньги не настоящие: у каждой стратегии свой капитал ${sm.capital / (1 if sm.strategy else max(len(sm.by_strategy or {}), 1)):,.0f}; "
-             f"сейчас в сделках ${sm.used:,.0f}."]
+             f"Деньги не настоящие: у {'стратегии' if sm.strategy else 'каждой стратегии'} свой капитал "
+             f"${sm.capital / (1 if sm.strategy else max(len(sm.by_strategy or {}), 1)):,.0f}; "
+             f"сейчас в сделках {'' if sm.strategy else 'у всех вместе '}${sm.used:,.0f}."]
     ov = sm.overrides or {}
     if not sm.strategy and sm.by_strategy:
         lines.append("")

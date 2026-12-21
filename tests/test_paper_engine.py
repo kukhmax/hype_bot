@@ -255,4 +255,15 @@ def test_config_strategies_are_valid():
     import main
     cfg = yaml.safe_load(open("config.yaml"))
     names = [n for n, _ in main.make_paper_config(cfg).strategies]
-    assert {"baseline", "fast_exit", "lighter_only"} <= set(names)
+    assert {"baseline", "persist_6h", "persist_12h", "persist_6h_liquid"} <= set(names)
+
+
+async def test_removed_strategy_positions_are_closed():
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    both = PaperConfig(capital_usd=1000, max_positions=1, strategies=(("baseline", {}), ("old", {})))
+    step(db, P, both, NOW)
+    only = PaperConfig(capital_usd=1000, max_positions=1, strategies=(("baseline", {}),))
+    ev = step(db, P, only, NOW + 60)
+    assert [(e.kind, e.position.strategy, e.reason) for e in ev] == [("close", "old", "strategy_removed")]
+    assert len(db.paper_positions(closed=False, strategy="old")) == 0

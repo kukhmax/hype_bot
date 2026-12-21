@@ -84,6 +84,11 @@ def close_position(db: Database, p: PaperPosition, reason: str, params: ScanPara
 def step(db: Database, params: ScanParams, cfg: PaperConfig, now: float) -> list[PaperEvent]:
     """Шаг для всех стратегий: у каждой свои параметры фильтров/выхода, свой капитал и свои позиции."""
     events: list[PaperEvent] = []
+    known = {n for n, _ in cfg.strategies}
+    for row in db.paper_positions(closed=False):                      # стратегию убрали из конфига — позиция не должна зависнуть
+        p = PaperPosition.from_row(row)
+        if p.strategy not in known:
+            events.append(close_position(db, p, "strategy_removed", params, cfg, now))
     for name, overrides in cfg.strategies:
         events += _step_strategy(db, name, variant_params(params, overrides), cfg, now)
     return events
