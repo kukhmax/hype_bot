@@ -73,7 +73,7 @@ def check_liquidation(db: Database, p: Position, params: ScanParams, now: float)
         return []
     out = []
     for leg, ex, entry, sign in (("лонг", p.long_ex, p.entry_long_px, 1), ("шорт", p.short_ex, p.entry_short_px, -1)):
-        cur = reference_price(marks, ex, p.symbol)
+        cur = reference_price(marks, ex, p.symbol, entry)
         if not entry or not cur:
             continue
         adverse = sign * (entry - cur) / entry      # лонг проигрывает при падении, шорт — при росте

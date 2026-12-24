@@ -49,3 +49,11 @@ async def test_missing_entry_skipped():
     db, p = await setup(70, 70)
     p = Position(**{**p.__dict__, "entry_long_px": None})
     assert check_liquidation(db, p, P, 1000) == []
+
+
+def test_reference_price_ignores_other_scale_markets():
+    from core.positions import reference_price
+    marks = {("extended", "NOT"): 0.2824, ("hyperliquid", "NOT"): 0.000283, ("lighter", "NOT"): None}
+    assert reference_price(marks, "lighter", "NOT") == pytest.approx(0.14134, rel=1e-3)          # без входа — как раньше
+    assert reference_price(marks, "lighter", "NOT", entry=0.2823) == pytest.approx(0.2824)       # масштаб HL отброшен
+    assert reference_price({("hyperliquid", "NOT"): 0.000283}, "lighter", "NOT", entry=0.2823) is None

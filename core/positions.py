@@ -63,12 +63,17 @@ def parse_open(args: str | None, known_exchanges: set[str], max_leverage: float 
     return sym, long_ex, short_ex, notional, leverage
 
 
-def reference_price(marks: dict[tuple[str, str], float | None], ex: str, symbol: str) -> float | None:
-    """Mark price биржи; если биржа его не отдаёт (Lighter) — среднее по остальным биржам."""
+def reference_price(marks: dict[tuple[str, str], float | None], ex: str, symbol: str,
+                    entry: float | None = None, tolerance: float = 0.2) -> float | None:
+    """Mark price биржи; если биржа его не отдаёт (Lighter) — среднее по остальным биржам.
+    С `entry` берём только цены в пределах tolerance от цены входа: у части бирж тот же тикер означает другой
+    масштаб (1000NOT против NOT), такое среднее давало ложную ликвидацию."""
     own = marks.get((ex, symbol))
     if own:
         return own
     others = [v for (e, s), v in marks.items() if s == symbol and v]
+    if entry:
+        others = [v for v in others if abs(v - entry) / entry <= tolerance]
     return sum(others) / len(others) if others else None
 
 
