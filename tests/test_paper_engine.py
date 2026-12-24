@@ -267,3 +267,14 @@ async def test_removed_strategy_positions_are_closed():
     ev = step(db, P, only, NOW + 60)
     assert [(e.kind, e.position.strategy, e.reason) for e in ev] == [("close", "old", "strategy_removed")]
     assert len(db.paper_positions(closed=False, strategy="old")) == 0
+
+
+async def test_mismatched_prices_are_not_traded():
+    """Цены бирж по «одной» монете расходятся в разы (разные активы/сбой данных) — не открываем."""
+    db = Database(":memory:")
+    await feed(db, NOW - 2 * H, NOW, 0.05, 0.50)
+    ok = Database(":memory:")
+    await feed(ok, NOW - 2 * H, NOW, 0.05, 0.50)
+    assert [e.kind for e in step(ok, P, CFG, NOW)] == ["open"]          # контроль: с нормальными ценами открывается
+    await db.save_orderbooks([OrderBook("b", "X", [(0.99, 5000)], [(1.01, 5000)], ts=NOW + 1)])
+    assert step(db, P, CFG, NOW + 2) == []

@@ -93,6 +93,9 @@ class Result:
     net: float
 
 
+MAX_EXIT_BASIS = 0.10                                  # выход оценивается по стаканам, только если цены бирж расходятся не больше
+
+
 def _mid(book) -> float:
     return (book[0][0][0] + book[1][0][0]) / 2        # book = (bids, asks)
 
@@ -103,6 +106,9 @@ def quote_for_exit(db: Database, pos: PaperPosition, now: float, max_age: float)
     bs = db.latest_orderbook(pos.symbol, pos.short_ex, now - max_age)
     if not bl or not bs:
         return None
+    ml, ms = _mid(bl), _mid(bs)
+    if abs(ml - ms) / ((ml + ms) / 2) > MAX_EXIT_BASIS:
+        return None                                   # цены на биржах не бьются — данные сомнительны, не считаем по ним
     sl = slippage_pct(bl[0], bl[1], "sell", pos.notional)
     sb = slippage_pct(bs[0], bs[1], "buy", pos.notional)
     thin = sl is None or sb is None

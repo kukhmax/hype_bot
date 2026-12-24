@@ -27,6 +27,7 @@ class ScanParams:
     exit_persist_hours: float = 3.0     # ...столько часов подряд -> алерт на выход
     flip_persist_hours: float = 1.0     # спред < 0 столько часов подряд -> алерт «связка теряет деньги»
     alert_cooldown_hours: float = 6.0
+    max_basis_pct: float = 0.05         # цены на биржах расходятся сильнее — скорее всего разные активы/сбой данных: не торгуем
     require_exchange: str | None = None  # торговать только связки, в которых участвует эта биржа (напр. lighter: нулевые комиссии)
     switch_gain_ratio: float = 2.0      # перекладка оправдана, если выигрыш за горизонт ≥ ratio × издержки
     maintenance_margin: float = 0.01    # консервативная оценка поддерживающей маржи
@@ -183,6 +184,9 @@ def evaluate(db: Database, symbol: str, long_ex: str, short_ex: str, spread_apr:
         if legs is not None:
             break
     else:
+        return None
+    ml, ms = (bl[0][0][0] + bl[1][0][0]) / 2, (bs[0][0][0] + bs[1][0][0]) / 2
+    if abs(ml - ms) / ((ml + ms) / 2) > p.max_basis_pct:
         return None
     basis = entry_basis_pct(bl, bs)
     cost_pct = round_trip_cost_pct(p.fee(long_ex), p.fee(short_ex), legs[0], legs[1]) + basis
