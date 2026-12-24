@@ -63,3 +63,26 @@ async def test_test_button_not_below_exchange_minimum():
     labels = [b.text for b in signal_keyboard(o).inline_keyboard[0]]
     assert labels[0].startswith("✅ Открыл $500") and "(тест)" in labels[0]
     assert not any("$100 " in x or x.endswith("$100") for x in labels)
+
+
+async def test_slippage_cap_shrinks_or_rejects():
+    """Книга с широким спредом на глубине: полный размер даёт проскальзывание выше лимита — берём меньший или пропускаем."""
+    db = Database(":memory:")
+    t = NOW - 2 * 3600
+    while t <= NOW:
+        await db.save_funding([FundingRate("a", "TKN", 20.0 / 8760, 1, 100.0, ts=t),
+                               FundingRate("b", "TKN", 0.05 / 8760, 1, 100.0, ts=t)])
+        t += 60
+    thin = ([(99.99, 3)], [(100.01, 3)])                                     # на первом уровне ~$300
+    thin_tail = ([(99.99, 3), (97.0, 100)], [(100.01, 3), (103.0, 100)])      # дальше — на 3% хуже
+    for ex in "ab":
+        await db.save_orderbooks([OrderBook(ex, "TKN", thin_tail[0], thin_tail[1], ts=NOW)])
+    loose = scan(db, ScanParams(min_persist_hours=1, poll_interval_sec=60, fees={"a": 0.0, "b": 0.0},
+                                max_slippage_pct=1.0, min_notional_usd=100), NOW)
+    tight = scan(db, ScanParams(min_persist_hours=1, poll_interval_sec=60, fees={"a": 0.0, "b": 0.0},
+                                max_slippage_pct=0.01, min_notional_usd=100), NOW)
+    assert loose and loose[0].notional == pytest.approx(1000)                 # без лимита берём полный размер
+    assert tight and tight[0].notional < loose[0].notional                    # с лимитом размер урезан
+    none = scan(db, ScanParams(min_persist_hours=1, poll_interval_sec=60, fees={"a": 0.0, "b": 0.0},
+                               max_slippage_pct=0.01, min_notional_usd=500), NOW)
+    assert none == []                                                          # а если урезанный меньше минимума — пропуск

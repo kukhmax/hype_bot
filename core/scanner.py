@@ -27,6 +27,7 @@ class ScanParams:
     exit_persist_hours: float = 3.0     # ...столько часов подряд -> алерт на выход
     flip_persist_hours: float = 1.0     # спред < 0 столько часов подряд -> алерт «связка теряет деньги»
     alert_cooldown_hours: float = 6.0
+    max_slippage_pct: float = 0.01      # проскальзывание вход+выход по обеим ногам больше — размер уменьшаем, иначе пропуск
     max_basis_pct: float = 0.05         # цены на биржах расходятся сильнее — скорее всего разные активы/сбой данных: не торгуем
     require_exchange: str | None = None  # торговать только связки, в которых участвует эта биржа (напр. lighter: нулевые комиссии)
     switch_gain_ratio: float = 2.0      # перекладка оправдана, если выигрыш за горизонт ≥ ratio × издержки
@@ -181,7 +182,7 @@ def evaluate(db: Database, symbol: str, long_ex: str, short_ex: str, spread_apr:
                 return None             # рынок требует больше, чем мы готовы вложить: открыть нельзя
             n = qty * price
         legs = _leg_slippage(bl, bs, n)
-        if legs is not None:
+        if legs is not None and sum(legs) <= p.max_slippage_pct:
             break
     else:
         return None

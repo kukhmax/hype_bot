@@ -44,6 +44,7 @@ def make_params(cfg: dict) -> ScanParams:
                       min_persist_hours=sc["min_persist_hours"], max_payback_days=sc["max_payback_days"],
                       hold_days=sc["hold_days"], notional_usd=sc["notional_usd"],
                       min_notional_usd=sc["min_notional_usd"],
+                      max_slippage_pct=sc.get("max_slippage_pct", 0.01),
                       max_data_age_sec=sc["max_data_age_sec"], poll_interval_sec=cfg["poll_interval_sec"],
                       fees=sc["fees"], exit_threshold_apr=sc["exit_threshold_apr"],
                       exit_persist_hours=sc["exit_persist_hours"], flip_persist_hours=sc["flip_persist_hours"],
